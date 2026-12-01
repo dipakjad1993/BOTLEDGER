@@ -60,8 +60,9 @@ test('P0 verdict: anomaly requires n>30 — tiny bots never burst', () => {
 });
 
 test('P2 verdict: freshness red after 14d (not 21d)', () => {
-  assert.equal(A.getFreshnessStatus(Date.parse('2026-09-25T00:00:00Z')).level, 'amber', '8d = amber boundary');
-  const st = A.getFreshnessStatus(Date.parse('2026-10-02T00:00:00Z'));
+  const base = Date.parse(A.getSnapshotDate() + 'T00:00:00Z');
+  assert.equal(A.getFreshnessStatus(base + 8 * 86400000).level, 'amber', '8d = amber boundary');
+  const st = A.getFreshnessStatus(base + 15 * 86400000);
   assert.equal(st.level, 'red', '15d must be red');
   assert.ok(st.stale);
 });

@@ -1,5 +1,8 @@
 /* Web Worker: off-main-thread analyze() for 20k+ row logs. Falls back to main thread on error. */
-importScripts('analyzer.js?v=2.0.0');
+/* Vendor IP snapshot must be loaded in the worker too — otherwise the
+ * authoritative verification layer is silently inactive on worker-path runs. */
+importScripts('bot-ip-data.js?v=2.4.0');
+importScripts('analyzer.js?v=2.4.0');
 
 self.onmessage = function (ev) {
   try {

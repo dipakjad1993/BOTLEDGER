@@ -3,10 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Free Private Log File Analyzer 2026: GPTBot vs SearchBot Cost + Edge Rules (Client-Side)</title>
+<title>BOTLEDGER — Free Private Log File Analyzer 2026: GPTBot vs SearchBot Cost + Edge Rules</title>
 <meta name="description" content="Drop 1M-line server logs → see GPTBot vs OAI-SearchBot cost split → copy Cloudflare/Fastly/AWS edge rules. Free, 100% private client-side, no upload. Training vs search-index vs user-triggered AI bot split (2026).">
 <link rel="canonical" href="https://log-file-bot-traffic-cost-analyzer.pages.dev/">
-<meta property="og:title" content="Log File Bot Traffic Cost Analyzer — Free, Private, Client-Side">
+<meta property="og:title" content="BOTLEDGER — Free, Private, Client-Side Log Cost Analyzer">
 <meta property="og:description" content="GPTBot vs OAI-SearchBot cost split + copy-paste Cloudflare edge rules. No log leaves your machine.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://log-file-bot-traffic-cost-analyzer.pages.dev/">
@@ -20,7 +20,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:opsz,wght@6..144,1..1000&family=Google+Sans+Code:ital,wght@0,300..800;1,300..800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="./css/style.css?v=2.2.1">
+<link rel="stylesheet" href="./css/style.css?v=2.4.0">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"SoftwareApplication","name":"Log File Bot Traffic Cost Analyzer","applicationCategory":"DeveloperApplication","operatingSystem":"Web","offers":{"@type":"Offer","price":"0"},"license":"https://opensource.org/licenses/MIT","featureList":"bot classification, crawl budget, egress cost, edge rules, robots.txt generator, llms.txt generator, GSC join"}
 </script>
@@ -28,7 +28,7 @@
 {"@context":"https://schema.org","@type":"HowTo","name":"How to find which AI bots cost you money","step":[{"@type":"HowToStep","name":"Drop your log file","text":"Drag access.log, JSONL, or .gz onto the analyzer. Files never leave your machine."},{"@type":"HowToStep","name":"Read the cost split","text":"Module 4 shows measured egress cost; blockable equals training plus suspicious only."},{"@type":"HowToStep","name":"Copy the edge rule","text":"Module 6 generates Cloudflare, Fastly, and AWS WAF rules plus a training-vs-search robots.txt."}]}
 </script>
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Does any log leave my browser?","acceptedAnswer":{"@type":"Answer","text":"No. Parsing, analysis and rendering run 100% client-side (Web Worker for 20k+ rows). The only network request is loading the 10k demo file when you click it. Private by design — no server, passes no-XHR audit."}},{"@type":"Question","name":"Should I block OAI-SearchBot like GPTBot?","acceptedAnswer":{"@type":"Answer","text":"No. GPTBot is training (block freely, 60/min). OAI-SearchBot is search-index (allow at 120/min) — blocking it drops ChatGPT citation share in 1-2 weeks. ChatGPT-User is user-triggered and must never be throttled."}},{"@type":"Question","name":"Can I trust VERIFIED badges?","acceptedAnswer":{"@type":"Answer","text":"Only vendor-IP-JSON matches (dated snapshot in data/bot-ips.json, IPv6 + CIDR aware, 11 endpoints). Prefix matches are labeled heuristic low-confidence. Anthropic crawling policy at claude.com/crawling/bots.json is robots-first. Confirm with server-side reverse DNS before blocking."}},{"@type":"Question","name":"What about 1GB uploads?","acceptedAnswer":{"@type":"Answer","text":"Files stream in 8MB slices with multi-file and .gz support. Above ~300k lines a labeled systematic sample is analyzed and verification counts are scaled and labeled. For exact 500MB+ totals use node tools/cli.js --exact."}}]}
+{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Does any log leave my browser?","acceptedAnswer":{"@type":"Answer","text":"No. Parsing, analysis and rendering run 100% client-side (Web Worker for 20k+ rows). Analysis has zero automatic network requests: the two explicit user-clicked requests are loading the 10k demo file and optional DNS-over-HTTPS verification. Private by design — no server, passes no-XHR audit."}},{"@type":"Question","name":"Should I block OAI-SearchBot like GPTBot?","acceptedAnswer":{"@type":"Answer","text":"No. GPTBot is training (block freely, 60/min). OAI-SearchBot is search-index (allow at 120/min) — blocking it drops ChatGPT citation share in 1-2 weeks. ChatGPT-User is user-triggered and must never be throttled."}},{"@type":"Question","name":"Can I trust VERIFIED badges?","acceptedAnswer":{"@type":"Answer","text":"Only vendor-IP-JSON matches (dated snapshot in data/bot-ips.json, IPv6 + CIDR aware, 11 endpoints). Prefix matches are labeled heuristic low-confidence. Anthropic crawling policy at claude.com/crawling/bots.json is robots-first. Confirm with server-side reverse DNS before blocking."}},{"@type":"Question","name":"What about 1GB uploads?","acceptedAnswer":{"@type":"Answer","text":"Files stream in 8MB slices with multi-file and .gz support. Above ~300k lines a labeled systematic sample is analyzed and verification counts are scaled and labeled. For exact 500MB+ totals use node tools/cli.js --exact."}}]}
 </script>
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"WebPage","name":"Free Private Log File Analyzer 2026","url":"https://log-file-bot-traffic-cost-analyzer.pages.dev/","isPartOf":{"@type":"WebSite","name":"Log File Bot Traffic Cost Analyzer","url":"https://log-file-bot-traffic-cost-analyzer.pages.dev/"}}
@@ -118,7 +118,7 @@
   <section id="sec-dashboard" class="page active-page">
     <div class="upload-panel" id="upload-panel">
     <div class="upload-header">
-      <h1>Log File &amp; Bot Traffic Analyzer</h1>
+      <h1>BOTLEDGER — Log File &amp; Bot Traffic Analyzer</h1>
       <p class="tool-sub">Upload server logs to separate <strong>AI training bots from search crawlers</strong>, quantify bandwidth cost, catch spoofed bots, and export Cloudflare / Fastly / AWS block rules — 100% private, in your browser.</p>
       <div class="trust-row" aria-label="Trust signals">
         <span class="trust-chip">🔒 Client-side only</span>
@@ -271,10 +271,11 @@
 
 </div>
 
-<script src="./js/vendor/jspdf.umd.min.js?v=2.5.1"></script>
-<script src="./js/vendor/jspdf-autotable.min.js?v=3.8.2"></script>
-<script src="./js/cfo-pdf.js?v=1.3.0"></script>
-<script src="./js/full-report-pdf.js?v=1.0.0"></script>
-<script src="./js/analyzer.js?v=1.6.0"></script>
+<script src="./js/bot-ip-data.js?v=2.4.0"></script>
+<script src="./js/vendor/jspdf.umd.min.js?v=2.4.0"></script>
+<script src="./js/vendor/jspdf-autotable.min.js?v=2.4.0"></script>
+<script src="./js/cfo-pdf.js?v=2.4.0"></script>
+<script src="./js/full-report-pdf.js?v=2.4.0"></script>
+<script src="./js/analyzer.js?v=2.4.0"></script>
 </body>
 </html>

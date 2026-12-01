@@ -1,7 +1,7 @@
 /* ============================================================
    Full Report PDF engine — entire tool analysis (all 10 modules)
    + CFO executive summary in ONE downloadable reference PDF.
-   Built on vendored jsPDF 2.5.1 + jspdf-autotable 3.8.2
+   Built on vendored jsPDF 4.2.1 + jspdf-autotable 5.0.9
    (js/vendor/, MIT — no CDN, no runtime network; the offline /
    privacy audit stays green: zero XHR/WebSocket, ever).
    Reuses CFOPDF.buildCFOData for Part A so the numbers always
@@ -28,15 +28,16 @@ function CFO() {
 }
 
 function getJsPDFCtor() {
+  var cfo = CFO();
+  var register = cfo && cfo.registerAutoTable ? cfo.registerAutoTable : function (c) { return c; };
   if (typeof module !== 'undefined' && module.exports && typeof require === 'function') {
     try {
       var ns = require('jspdf');
-      try { require('jspdf-autotable'); } catch (e2) { /* optional */ }
-      if (ns && ns.jsPDF) return ns.jsPDF;
+      if (ns && ns.jsPDF) return register(ns.jsPDF);
     } catch (e) { /* fall through to globals */ }
   }
   var g = (root && root.jspdf) || {};
-  if (g.jsPDF) return g.jsPDF;
+  if (g.jsPDF) return register(g.jsPDF);
   throw new Error('Full-report engine missing: load js/vendor/jspdf.umd.min.js + jspdf-autotable.min.js first (browser) or npm install (Node).');
 }
 

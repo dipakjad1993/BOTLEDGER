@@ -1,7 +1,9 @@
-# Enterprise 2026 Competitive Analysis + Research + Data Analysis (v2.0.0)
+# Enterprise 2026 Competitive Analysis + Research + Data Analysis (v2.4.0)
+
+> Prices and external facts were re-verified on 2026-12-01. See [../SOURCES.md](../SOURCES.md) for dated URLs. Modeled traffic figures are directional benchmarks, not guarantees.
 
 > Scope: real measured behavior from this repo (1.02GB / 3.2M-line headless-Chromium run,
-> 105 asserts in `npm test`, deterministic fixtures), plus verified 2026 vendor facts
+> 151 asserts in `npm test`, deterministic fixtures), plus dated 2026 vendor facts
 > (Screaming Frog 7.0 Apr-29-2026, JetOctopus 2026, Botify/OnCrawl/Lumar, Cloudflare AI
 > Crawl Control + Pay Per Crawl 402 beta + BotBase). Directional ratios are labeled
 > ranges — logs prove fetch, never citation.
@@ -33,7 +35,7 @@
 
 ## 2. 2026 competitive matrix (verified)
 
-### Screaming Frog Log Analyser 7.0 (Apr 29 2026, $139/yr)
+### Screaming Frog Log Analyser 7.2 (Nov 9 2026, £99 / €129 per yr; 7.0 shipped Apr 29 2026)
 Caught up: AI verification, UA groupings (All Search / All AI), custom verify via
 JSON URL / rDNS / ASN / static ranges, unknown-UA discovery. Desktop Java, smart DB,
 Spider→log join. Weakness: manual regex for new bots, desktop-only, slows past few M
@@ -42,7 +44,7 @@ We win: auto 127-sig classification, instant web UI, $ cost + CFO 1-pager,
 Cloudflare/Fastly rule gen, Sept-2026 preset + BotBase sync, PPC v2, batch DoH.
 We lose: brand trust, persistent projects, spider depth.
 
-### JetOctopus (€171–383/mo, enterprise no-cap)
+### JetOctopus (€299 / €699 / €1,359 per mo, annual billing −25%, checked 2026-12-01)
 Beast: Log Analyzer + JS crawler (raw vs rendered) + 16mo GSC + GA4 + AI Visibility
 (ChatGPT/Perplexity pick-up/ignore) + Bot Dynamics + fake-bot 40+ types + MCP +
 AI Internal Linker (30% claim) + real-time Nginx/S3/Vercel, no line cap.

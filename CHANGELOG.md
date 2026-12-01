@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.4.0 — 2026-12-01 (BOTLEDGER: verification wired, 2026 policy complete, cost integrity)
+
+- **Verification wired (P0):** `data/bot-ips.json` is compiled to `js/bot-ip-data.js` and loaded by browser, Web Worker and Node. `analyze()` now passes the IP DB to `verifyBot()` and `countUnverified()`. Legitimate GPTBot traffic from the published `40.88.0.0/16` range now verifies (0% UNVERIFIED) instead of producing 100% false positives. `tools/gen-bot-ip-data.js` + `npm run fetch-ips` regeneration + CI freshness gate (`tools/check-freshness.js`, red >14d).
+- **Cost integrity:** cache-aware egress (`cacheFactor`, hit vs miss bytes), seeded Bayesian bootstrap 95% interval over per-bot byte reservoirs, `bytesUnique` estimate, `--rate-card` list-vs-contracted pricing. Legacy Poisson interval kept for export compatibility and labeled.
+- **2026 policy:** Content Signals Policy (`search` / `ai-input` / `ai-train`) in robots.txt + bundle + consistency checker; Cloudflare Accountable designation + Bot Preference Sync in Sept-2026 preset; Web Bot Auth explicitly labeled "signature-header observed, not verified"; Pay Per Crawl relabeled as scenario (one price per zone, closed beta, fixed free paths); llms.txt evidence (97% unread, p=0.85) printed in generator + UI.
+- **CLI:** systematic 1-in-N stratified sampling (was first-N), preset/rate-card/cache-factor parity with browser, real tiers in `--sept-defaults`, streaming logs.csv with no 100k cap, `--help`, `v:2` summary with pricing + bootstrap CI.
+- **Engineering:** hoisted 127-signature sort out of `classifyBot()` (was re-sorting per record), `analyze()` no longer retains raw records, `td()` third arg now emits attributes, single VERSION (`js/version.js` + `npm run version:sync`), `main` points at the library (not dev server), `bin: botledger`.
+- **Product:** GA4/Plausible referral funnel + market benchmarks, projects/audit log, OPA/Rego + Terraform + Splunk HEC + showback exports, experiment runner, unified sample-core CLI mode.
+- **Docs:** `SOURCES.md` with dated URLs; corrected competitor prices and versions; precise two-request privacy statement; removed stale live-monitor screenshot.
+- **Security:** upgraded vendored + npm PDF stack to jsPDF 4.2.1 / AutoTable 5.0.9 (DOMPurify advisories: 1 critical, 1 high, 1 moderate → 0 vulnerabilities). `registerAutoTable()` shim keeps both PDF engines working on the new plugin API; browser UMD path covered by a test.
+- Tests: 121 → 151 asserts, all green.
+
 ## Unreleased — v2.3.0 feature (Full Report PDF: all 10 modules + CFO in one file)
 
 - **Full Report PDF** (`js/full-report-pdf.js`, `Full Report PDF ↓` button in the

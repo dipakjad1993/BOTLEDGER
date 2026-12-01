@@ -11,14 +11,16 @@ function get(url, etag) {
   return new Promise((resolve, reject) => {
     const headers = { 'User-Agent': 'log-file-analyzer/1.4' };
     if (etag) headers['If-None-Match'] = etag;
-    https.get(url, { headers }, (res) => {
+    const req = https.get(url, { headers }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) return resolve(get(res.headers.location, etag));
       if (res.statusCode === 304) return resolve({ notModified: true, etag: res.headers.etag || etag, text: '' });
       if (res.statusCode !== 200) return reject(new Error(`${url} -> ${res.statusCode}`));
       let d = '';
       res.on('data', (c) => { d += c; });
       res.on('end', () => resolve({ text: d, etag: res.headers.etag || null }));
-    }).on('error', reject);
+    });
+    req.setTimeout(8000, () => req.destroy(new Error('timeout after 8s')));
+    req.on('error', reject);
   });
 }
 
@@ -89,7 +91,19 @@ function prefixesOf(jsonText) {
   sources.push({ bot: 'Applebot-Extended', url: null, prefixes: [], bots: ['applebot-extended'], date: today, note: 'Apple publishes no IP list — robots token only.' });
   sources.push({ bot: 'Meta-ExternalAgent', url: null, prefixes: [], bots: ['meta-externalagent'], date: today, note: 'Meta publishes no stable agent list — ASN + rDNS confirm.' });
   sources.push({ bot: 'Bytespider', url: null, prefixes: [], bots: ['bytespider'], date: today, note: 'ByteDance publishes no list — ASN + rDNS confirm.' });
-  const out = { date: today, note: 'Regenerate with: npm run fetch-ips. Authoritative vendor IP JSON prefixes in FULL CIDR form (/24 detail + IPv6 preserved, never truncated to /16). Short-prefix heuristics in analyzer.js are low-confidence only.', freshnessPolicy: 'fail CI if >14 days old (see tests/freshness.test.js)', sources };
+  // Snapshot date advances only when at least one vendor endpoint was actually
+  // verified today. Partial failure keeps last-good prefixes on the failing
+  // sources (flagged fallback:true) and is logged — never silently hidden.
+  const failed = sources.filter(s => s.fallback);
+  const anySuccess = sources.some(s => s.fetched === today && !s.fallback && !s.taxonomyOnly);
+  const effectiveDate = anySuccess ? today : (prev.date || today);
+  if (failed.length) console.log('WARN: ' + failed.length + ' endpoint(s) failed — last-good prefixes retained: ' + failed.map(s => s.bot).join(', '));
+  if (!anySuccess) console.log('WARN: no endpoint verified today — snapshot date stays ' + effectiveDate + ' (never silently fresh)');
+  const out = { date: effectiveDate, note: 'Regenerate with: npm run fetch-ips. Authoritative vendor IP JSON prefixes in FULL CIDR form (/24 detail + IPv6 preserved, never truncated to /16). Short-prefix heuristics in analyzer.js are low-confidence only.', freshnessPolicy: 'fail CI if >14 days old (see tests/freshness.test.js)', sources };
   fs.writeFileSync(snapPath, JSON.stringify(out, null, 2));
   console.log('wrote data/bot-ips.json');
+  // Regenerate the single JS snapshot consumed by browser + worker + Node.
+  // Without this the UI keeps verifying against a stale embedded DB.
+  try { require('child_process').execFileSync(process.execPath, [path.join(__dirname, 'gen-bot-ip-data.js')], { stdio: 'inherit' }); }
+  catch (e) { console.log('WARN could not regenerate js/bot-ip-data.js: ' + e.message); }
 })();

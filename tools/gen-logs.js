@@ -16,16 +16,7 @@
  *  - TTFB: scattered log-normal per tier (humans ~120ms scattered, bots tiered+wide)
  */
 const fs = require('fs');
-
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function () {
-    a |= 0; a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+const { mulberry32, engineLines } = require('./sample-core.js');
 
 const args = process.argv.slice(2);
 function opt(name, def) {
@@ -37,6 +28,7 @@ const BOT_FRAC = parseFloat(opt('--bots', '0.3'));
 const SEED = parseInt(opt('--seed', '42'), 10);
 const DAYS = Math.max(1, parseInt(opt('--days', '30'), 10));
 const OUT = opt('--out', '');
+const ENGINE = args.includes('--engine'); // use the shared enterprise generator instead of the legacy pinned fixture
 
 const rnd = mulberry32(SEED);
 const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
@@ -166,6 +158,18 @@ function makeLine() {
 }
 // Batched generate+write: peak memory is one 20k-line batch, so 1GB+ is safe.
 async function main() {
+  if (ENGINE) {
+    const ws = OUT ? fs.createWriteStream(OUT) : null;
+    await new Promise((resolve, reject) => engineLines(LINES, SEED,
+      (chunk) => {
+        if (!ws) { if (!process.stdout.write(chunk)) process.stdout.once('drain', () => {}); return; }
+        if (!ws.write(chunk)) ws.once('drain', () => {});
+      },
+      () => resolve(), reject));
+    if (ws) await new Promise(r => ws.end(r));
+    process.stderr.write(`gen-logs --engine: wrote ~${LINES} lines to ${OUT || 'stdout'}\n`);
+    return;
+  }
   const PER = 20000;
   let ws = null;
   if (OUT) ws = fs.createWriteStream(OUT);

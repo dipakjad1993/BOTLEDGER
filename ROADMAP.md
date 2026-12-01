@@ -22,6 +22,16 @@
 - Pay Per Crawl → Pay Per Answer migration tracker (Cloudflare July-2026 pivot).
 - MCP + `llms-full.txt` grounding evals (analyzeLogs/getBotPolicy/genEdgeRule).
 
+## Done in v2.4.0 (2026-12-01)
+
+- [x] Name/brand: **BOTLEDGER** in title, H1, og:title, CLI `tool` field, README line 1.
+- [x] Verification wire + 14-source snapshot in browser/worker/Node + 14d CI freshness gate.
+- [x] Single VERSION constant (`js/version.js`, `npm run version:sync`) — all cache-busters synced.
+- [x] Competitor prices/versions corrected and dated in `SOURCES.md`.
+- [x] CLI stratified sampling, preset/rate-card parity, streaming CSV, sept-tier fix.
+- [x] Content Signals, Accountable/Bot Preference Sync, honest WBA/PPC/llms.txt labels.
+- [x] Cache-aware cost + seeded bootstrap CI + bytesUnique.
+
 ## Done (moved out of README for scan-ability)
 
 v1.2.0 → v2.2.0 + sample-data v3 details live in [CHANGELOG.md](CHANGELOG.md). README stays ≤120 lines: hero + proof + modules + quickstart + method.

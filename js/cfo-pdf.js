@@ -1,6 +1,6 @@
 /* ============================================================
    CFO PDF engine — real PDF download, 100% client-side.
-   Built on vendored jsPDF 2.5.1 + jspdf-autotable 3.8.2
+   Built on vendored jsPDF 4.2.1 + jspdf-autotable 5.0.9
    (js/vendor/, MIT — no CDN, no runtime network; the offline /
    privacy audit stays green: zero XHR/WebSocket, ever).
    Node: require('jspdf') + require('jspdf-autotable') (package.json).
@@ -196,16 +196,30 @@ function buildCFOData(A, opts) {
 }
 
 /* ---------- engine access (browser globals vs Node requires) ---------- */
+/* AutoTable 5 no longer monkey-patches jsPDF on import; it exports applyPlugin().
+ * Register it once so the existing doc.autoTable() call sites keep working on
+ * both 3.x (already patched) and 4.x/5.x (needs explicit registration). */
+function registerAutoTable(Ctor) {
+  if (!Ctor || (Ctor.prototype && Ctor.prototype.autoTable)) return Ctor;
+  try {
+    var at = null;
+    if (typeof module !== 'undefined' && module.exports && typeof require === 'function') {
+      try { at = require('jspdf-autotable'); } catch (e2) { at = null; }
+    }
+    if (!at && typeof globalThis !== 'undefined') at = globalThis;
+    if (at && typeof at.applyPlugin === 'function') at.applyPlugin(Ctor);
+  } catch (e3) { /* keep going — the PDF engine will report a clear error if unusable */ }
+  return Ctor;
+}
 function getJsPDFCtor() {
   if (typeof module !== 'undefined' && module.exports && typeof require === 'function') {
     try {
       var ns = require('jspdf');
-      try { require('jspdf-autotable'); } catch (e2) { /* plugin optional in exotic envs */ }
-      if (ns && ns.jsPDF) return ns.jsPDF;
+      if (ns && ns.jsPDF) return registerAutoTable(ns.jsPDF);
     } catch (e) { /* fall through to globals */ }
   }
   var g = (root && root.jspdf) || {};
-  if (g.jsPDF) return g.jsPDF;
+  if (g.jsPDF) return registerAutoTable(g.jsPDF);
   throw new Error('CFO PDF engine missing: load js/vendor/jspdf.umd.min.js + jspdf-autotable.min.js before js/cfo-pdf.js (browser) or npm install (Node).');
 }
 
@@ -530,7 +544,7 @@ function downloadCFOPDF(A, opts) {
   return res;
 }
 
-var api = { buildCFOData: buildCFOData, generateCFOPDFBytes: generateCFOPDFBytes, downloadCFOPDF: downloadCFOPDF, san: san, tierLabel: tierLabel, nextSteps: nextSteps };
+var api = { buildCFOData: buildCFOData, generateCFOPDFBytes: generateCFOPDFBytes, downloadCFOPDF: downloadCFOPDF, san: san, tierLabel: tierLabel, nextSteps: nextSteps, registerAutoTable: registerAutoTable };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 root.CFOPDF = api;
 

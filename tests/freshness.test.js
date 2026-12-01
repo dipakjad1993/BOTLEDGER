@@ -30,10 +30,11 @@ test('BOT_IP_SOURCES registry has 14 sources incl. BotBase taxonomy', () => {
 });
 
 test('freshness fallback: getFreshnessStatus levels + last-good pin', () => {
-  const fresh = A.getFreshnessStatus(Date.parse('2026-09-17T12:00:00Z'));
+  const base = Date.parse(A.getSnapshotDate() + 'T00:00:00Z');
+  const fresh = A.getFreshnessStatus(base + 12 * 3600000);
   assert.equal(fresh.level, 'green');
   assert.equal(fresh.fallback.date, A.BOT_IP_JSON_DATE);
-  const stale = A.getFreshnessStatus(Date.parse('2026-10-20T00:00:00Z'));
+  const stale = A.getFreshnessStatus(base + 33 * 86400000);
   assert.equal(stale.level, 'red');
   assert.ok(stale.stale);
   assert.match(stale.label, /last-good/i);

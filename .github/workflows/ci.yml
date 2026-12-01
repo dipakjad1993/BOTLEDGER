@@ -13,6 +13,7 @@ jobs:
           node-version: 20
       - run: npm ci
       - run: npm run lint
+      - run: node tools/check-freshness.js
       - run: npm test
       - name: invariants (v2 enterprise modules)
         run: |-

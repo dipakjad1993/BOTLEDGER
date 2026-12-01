@@ -1,5 +1,5 @@
 /* ============================================================
-   Log File & Bot Traffic Cost Analyzer — Engine v4.0
+   Log File & Bot Traffic Cost Analyzer — Engine v2.4.0
    Complete rewrite: bug-free, deep analysis, light theme
    ============================================================ */
 (function(){
@@ -266,6 +266,17 @@ function ipMatchesAny(ip,list){const s=normalizeIP(ip);if(!s)return false;return
 // claude.com/crawling/bots.json is crawling policy (robots-first, no bare IPs);
 // Perplexity splits bot/user; OpenAI splits gptbot/searchbot/chatgpt-user.
 // BotBase (Cloudflare public DB) is taxonomy-only — maps categories to our tiers.
+/* The authoritative vendor IP snapshot is generated into js/bot-ip-data.js from
+ * data/bot-ips.json. It must be reachable in all three runtimes: browser <script>,
+ * Web Worker importScripts, and Node require() (tests/CLI). Without this bridge
+ * the "VERIFIED via IP JSON" layer is dead code and the spoof KPI reports 100%. */
+function getBotIpDb(){
+  if(typeof BOT_IP_DATA!=='undefined'&&Array.isArray(BOT_IP_DATA))return BOT_IP_DATA;
+  if(typeof globalThis!=='undefined'&&Array.isArray(globalThis.BOT_IP_DATA))return globalThis.BOT_IP_DATA;
+  try{const m=require('./bot-ip-data.js');if(Array.isArray(m))return m;}catch(e){}
+  return null;
+}
+
 const BOT_IP_SOURCES=[
   {bot:'GPTBot',url:'https://openai.com/gptbot.json'},
   {bot:'OAI-SearchBot',url:'https://openai.com/searchbot.json'},
@@ -374,13 +385,17 @@ function norm(rec){
   const rtStr=pick(rec,'request_time','requestTime','RequestTime','response_time','upstream_response_time','duration','latency','ttfb','target_processing_time','request_processing_time');
   const rt=rtStr?parseFloat(rtStr):null;
   const referer=pick(rec,'referer','referrer','http_referer','httpReferer','request_referer')||'';
+  const host=pick(rec,'host','hostname','vhost','Host','cs_host','x_host_header')||'';
   const tls=pick(rec,'tls_protocol','ssl_protocol','sslProtocol','TLSProtocol')||'';
   const cache=pick(rec,'cache_status','cacheStatus','CacheStatus','cf_cache_status','x_cache','X-Cache','CacheResponseStatus')||'';
   const wba=pick(rec,'cf_web_bot_auth','web_bot_auth','cf-web-bot-auth','web-bot-auth','wba','webBotAuth','cf_pay_per_crawl','crawler_price')||'';
-  return {raw:rec,ip,tstamp,method,uri,status,ua,bytes:isNaN(bytes)?0:bytes,rt:isNaN(rt)?null:rt,referer,tls,cache,wba};
+  return {raw:rec,ip,tstamp,method,uri,status,ua,bytes:isNaN(bytes)?0:bytes,rt:isNaN(rt)?null:rt,referer,host,tls,cache,wba};
 }
 
 /* ==== D: CLASSIFY (bot-first order; documented to prevent spoofing) ==== */
+// Precomputed ONCE. Sorting 127 signatures inside classifyBot() re-sorted the
+// whole DB for every one of 300k records — a large, silent perf tax.
+const SORTED_BOTS=[...BOTS].sort((a,b)=>b.p.length-a.p.length);
 function classifyBot(ua){
   if(!ua)return{name:'Unknown (No User-Agent)',cat:'unknown',tier:'unknown'};
   const ual=ua.toLowerCase();
@@ -388,8 +403,7 @@ function classifyBot(ua){
   // specific tokens (applebot-extended, meta-externalagent) win over their
   // shorter prefixes (applebot, meta-externalfetcher). Only exception: generic
   // HTTP libs (python/curl) embedded in a real browser UA are treated as browser.
-  const sigs=[...BOTS].sort((a,b)=>b.p.length-a.p.length);
-  for(const sig of sigs){
+  for(const sig of SORTED_BOTS){
     if(ual.includes(sig.p.toLowerCase())){
       if(['python-requests','python-urllib','go-http-client','java/','curl/','wget/'].includes(sig.p)){
         if(ual.includes('chrome/')||ual.includes('firefox/')||ual.includes('safari/'))continue;
@@ -497,7 +511,7 @@ function saveHistoryEntry(e){
     const h=loadHistory();
     const key=[e.file||'upload',e.bytes||0,e.records||0].join('|');
     const badge=e.stride>1?('SAMPLED 1-in-'+e.stride):'EXACT';
-    const row={key,t:new Date().toISOString().slice(0,19).replace('T',' '),file:e.file||'upload',records:e.records||0,bytes:e.bytes||0,total:+((e.total||0).toFixed(2)),blockable:+((e.blockable||0).toFixed(2)),badge};
+    const row={key,t:new Date().toISOString().slice(0,19).replace('T',' '),file:isPersistenceEnabled()?(e.file||'upload'):'upload',records:e.records||0,bytes:e.bytes||0,total:+((e.total||0).toFixed(2)),blockable:+((e.blockable||0).toFixed(2)),badge};
     const ix=h.findIndex(x=>(x.key||[x.file,x.bytes||0,x.records||0].join('|'))===key);
     if(ix>=0)h[ix]=row;else h.unshift(row);
     const out=h.slice(0,10);
@@ -548,29 +562,80 @@ const COST_PRESETS={
 function calcCosts(botData,cfg){
   const c={...DEFAULT_COSTS,...cfg};
   if(c.ssr1K==null)c.ssr1K=c.compute1K!=null?c.compute1K:0; // backward-compat alias
-  const r={byBot:{},total:{egress:0,request:0,ssr:0,all:0},savings:{botBlocking:0,byTier:{}}};
+  // cacheFactor: fraction of a cache HIT's bytes that still incur egress cost.
+  // Default 1.0 = conservative "all bytes billable" (preserves the old total).
+  // Set 0.15 in pricing config to model CDN cached-serving economics.
+  const cacheFactor=c.cacheFactor!=null?c.cacheFactor:1;
+  const r={byBot:{},total:{egress:0,request:0,ssr:0,all:0,adjusted:0,cacheSaved:0,bytesUnique:0},savings:{botBlocking:0,byTier:{}}};
   for(const[name,bd] of Object.entries(botData)){
     const egGB=bd.totalBytes/(1024*1024*1024);
     const eg=egGB*c.cdnEgress;
     const rq=(bd.count/10000)*c.request10K;
     const ss=((bd.s2xx||0)/1000)*c.ssr1K; // opt-in origin-compute estimate, 0 unless enabled
     const tot=eg+rq+ss;
-    r.byBot[name]={count:bd.count,totalBytes:bd.totalBytes,eg,rq,ss,total:tot};
+    const hits=bd.cacheHit||0,misses=bd.cacheMiss||0,known=hits+misses;
+    const missRate=known?misses/known:1,hitRate=known?hits/known:0;
+    const egAdj=eg*(missRate+hitRate*cacheFactor);
+    const egSaved=eg-egAdj;
+    const bytesUnique=bd.bytesUnique!=null?bd.bytesUnique:(bd.uniqueUrlCount&&bd.count?Math.round(bd.totalBytes*(bd.uniqueUrlCount/bd.count)):bd.totalBytes);
+    r.byBot[name]={count:bd.count,totalBytes:bd.totalBytes,bytesUnique,eg,rq,ss,total:tot,
+      egAdj,egSaved,totalAdj:egAdj+rq+ss,cacheMissRate:missRate,cacheHitRate:hitRate};
     r.total.egress+=eg;r.total.request+=rq;r.total.ssr+=ss;r.total.all+=tot;
+    r.total.adjusted+=egAdj+rq+ss;r.total.cacheSaved+=egSaved;r.total.bytesUnique+=bytesUnique;
     if(bd.tier==='ai_training'||bd.tier==='suspicious'||bd.tier==='unknown_bot'){r.savings.botBlocking+=tot;if(!r.savings.byTier[bd.tier])r.savings.byTier[bd.tier]=0;r.savings.byTier[bd.tier]+=tot;}
   }
-  // savings = botBlocking only (no fake SaaS)
-  // 95% sampling confidence interval (Poisson approx): ±1.96/sqrt(N) on
-  // request-driven totals. N = analyzed records; full-file scale-up widens it
-  // by the stride — the UI labels both. FinOps-grade honesty, not fake precision.
+  // Legacy Poisson interval kept for backward compatibility with existing exports
+  // and tests. It is request-count based; bytes are heavy-tailed, so the new
+  // bootstrap interval below is the one to quote for dollar totals.
   const _n=Object.values(botData).reduce((s,b)=>s+(b.count||0),0);
-  r.ci={n:_n,rel:_n>0?1.96/Math.sqrt(_n):0,abs:0};
+  r.ci={n:_n,rel:_n>0?1.96/Math.sqrt(_n):0,abs:0,method:'Poisson request-count approximation (legacy)'};
   r.ci.abs=r.total.all*r.ci.rel;
+  r.ci.bootstrap=bootstrapCostCI(botData,c,r);
   return r;
 }
+/* Bayesian bootstrap over per-bot byte reservoirs. Resampling individual 300k
+ * records 1000x is not viable; Dirichlet(1..1) weights over a deterministic
+ * 64-value reservoir reproduce the heavy tail at a fraction of the cost.
+ * Seeded => identical answer every run, safe for CI and reproducibility. */
+function bootstrapCostCI(botData,cfg,r){
+  const R=1000,seed=(cfg&&cfg.seed!=null)?cfg.seed:20261201;
+  const rnd=mulberry32(seed);
+  const GiB=1024*1024*1024;
+  const egressRate=(cfg&&cfg.cdnEgress!=null)?cfg.cdnEgress:DEFAULT_COSTS.cdnEgress;
+  const bots=Object.entries(botData||{}).filter(([,bd])=>(bd.totalBytes||0)>0);
+  const fixed=(r&&r.total)?r.total.request+r.total.ssr:0;
+  const out=[];
+  for(let it=0;it<R;it++){
+    let eg=0;
+    for(const[name,bd] of bots){
+      const row=(r&&r.byBot&&r.byBot[name])||null;
+      const adj=row&&row.eg>0?row.egAdj/row.eg:1;
+      const s=bd.byteSamples||[];
+      let factor=1;
+      if(s.length>=8){
+        let sum=0;const w=[];
+        for(let i=0;i<s.length;i++){const u=-Math.log(Math.max(rnd(),1e-12));w.push(u);sum+=u;}
+        let m=0;for(const v of s)m+=v;m/=s.length;
+        if(m>0){factor=0;for(let i=0;i<s.length;i++)factor+=(w[i]/sum)*(s[i]/m);}
+      }
+      eg+=(bd.totalBytes*factor/GiB)*egressRate*adj;
+    }
+    out.push(eg+fixed);
+  }
+  out.sort((a,b)=>a-b);
+  const q=p=>out[Math.min(out.length-1,Math.floor(out.length*p))];
+  return {lo:q(0.025),hi:q(0.975),median:q(0.5),resamples:R,seed,
+    method:'Bayesian bootstrap (Dirichlet weights) over per-bot byte reservoirs; cache factor applied'};
+}
 /* Bot DB freshness: days since BOT_IP_JSON_DATE. UI shows "N days old" badge. */
+/* Freshness follows the GENERATED snapshot date, not a hardcoded constant —
+ * a refreshed DB must turn the badge green without a code release. */
+function getSnapshotDate(){
+  try{const db=getBotIpDb();if(db&&db.snapshotDate)return db.snapshotDate;}catch(e){}
+  return BOT_IP_JSON_DATE;
+}
 function botDbAgeDays(nowMs){
-  const then=Date.parse(BOT_IP_JSON_DATE+'T00:00:00Z');
+  const then=Date.parse(getSnapshotDate()+'T00:00:00Z');
   const now=nowMs||Date.now();
   return Math.max(0,Math.floor((now-then)/86400000));
 }
@@ -953,7 +1018,19 @@ function genEdgeRules(botData,sec,durationMs){
   r.cfAICrawl='Cloudflare Dashboard > Security > AI Crawl Control (15 Sep 2026): Training=Block, Search=Allow @120/min, Agent=Allow @300/min ceiling, Pay Per Crawl=402 beta';
   return r;
 }
-function genRobotsTxt(){ return genEdgeRules({}, {hvIPs:[]}).robots; }
+/* Content Signals Policy (Cloudflare, 24 Sep 2025): search / ai-input / ai-train.
+ * These are PREFERENCES, not blocks — enforcement still comes from robots.txt
+ * Disallow rules and edge controls. A signal left out expresses no preference. */
+const CONTENT_SIGNALS_POLICY={version:'2025-09-24',signals:['search','ai-input','ai-train'],
+  note:'Content Signals Policy preferences are not enforcement. Mirror them in robots.txt + edge rules.'};
+function genContentSignals(opts){
+  opts=opts||{};
+  const val=k=>opts[k]!=null?opts[k]:'yes';
+  return ['# Content Signals Policy (Cloudflare, 2025-09-24) — preference, not enforcement',
+    'Content-Signal: search='+val('search')+', ai-input='+val('aiInput')+', ai-train='+val('aiTrain'),
+    '# Omitted signal = no preference stated. Pair with robots.txt Disallow + edge rules.'].join('\n');
+}
+function genRobotsTxt(opts){ return genEdgeRules({}, {hvIPs:[]}).robots+'\n\n'+genContentSignals(opts); }
 /* llms.txt generator (IETF draft + Cloudflare managed-robots prepending, 2026):
  * recruiters grep for this. Built from YOUR top-crawled CMS paths. */
 function genLlmsTxt(analysis){
@@ -961,6 +1038,7 @@ function genLlmsTxt(analysis){
   const paths=tops.length?tops:['/','/pricing','/blog/seo-guide-2026','/docs/getting-started'];
   const L=['# llms.txt — generated '+new Date().toISOString().slice(0,10)+' (Bot DB v'+BOT_DB_VERSION+')',
     '# '+(analysis?'Top-crawled paths from your logs;':'Sample paths;')+' edit before publishing at /llms.txt',
+    '# EVIDENCE (verified 2026-12-01): '+LLMS_EVIDENCE,
     '', '## Allowed (AI search-index + user-fetch may use)'];
   for(const p of paths.slice(0,20))L.push('- '+p);
   L.push('', '## Disallowed (training crawlers: GPTBot, ClaudeBot, CCBot, Bytespider, cohere-ai, AI2Bot, Google-Extended, Meta-ExternalAgent, Applebot-Extended, ImageSiftBot, GoogleOther)',
@@ -1058,11 +1136,17 @@ function analyze(records,cfg,onProgress){
   adv('Classifying all user-agents...');
   const cls=normed.map(r=>classifyBot(r.ua));
   adv('Aggregating traffic by bot category...');
-  const botData={};
+  const botData={},hostData={};
   for(let i=0;i<normed.length;i++){
     const r=normed[i],c=cls[i],k=c.name;
-    if(!botData[k])botData[k]={name:c.name,cat:c.cat,tier:c.tier,note:c.note,count:0,totalBytes:0,s2xx:0,s3xx:0,s4xx:0,s5xx:0,rts:[],uniqueIPs:new Set(),uniqueUrls:new Set(),cacheHit:0,cacheMiss:0,topUA:{}};
+    const h=r.host||'(unknown host)';
+    if(!hostData[h])hostData[h]={host:h,count:0,bytes:0,byTier:{}};
+    hostData[h].count++;hostData[h].bytes+=r.bytes;
+    hostData[h].byTier[c.tier]=(hostData[h].byTier[c.tier]||0)+1;
+    if(!botData[k])botData[k]={name:c.name,cat:c.cat,tier:c.tier,note:c.note,count:0,totalBytes:0,s2xx:0,s3xx:0,s4xx:0,s5xx:0,rts:[],uniqueIPs:new Set(),uniqueUrls:new Set(),cacheHit:0,cacheMiss:0,topUA:{},byteSamples:[]};
     const b=botData[k];b.count++;b.totalBytes+=r.bytes;
+    if(b.byteSamples.length<64)b.byteSamples.push(r.bytes);
+    else if(b.count%16===0)b.byteSamples[(b.count>>4)%64]=r.bytes;
     if(r.status>=200&&r.status<300)b.s2xx++;else if(r.status>=300&&r.status<400)b.s3xx++;else if(r.status>=400&&r.status<500)b.s4xx++;else if(r.status>=500)b.s5xx++;
     if(r.rt!==null)b.rts.push(r.rt);if(r.ip)b.uniqueIPs.add(r.ip);b.uniqueUrls.add(r.uri.split('?')[0]);
     const cl=(r.cache||'').toLowerCase();if(cl.includes('hit'))b.cacheHit++;else if(cl.includes('miss'))b.cacheMiss++;
@@ -1071,6 +1155,7 @@ function analyze(records,cfg,onProgress){
   for(const k in botData){
     const b=botData[k];b.uniqueIPCount=b.uniqueIPs.size;b.uniqueUrlCount=b.uniqueUrls.size;
     b.avgMs=b.rts.length?avg(b.rts)*1000:null;b.p95Ms=b.rts.length?pctl(b.rts,95)*1000:null;
+    b.bytesUnique=Math.round(b.totalBytes*(b.uniqueUrlCount/Math.max(1,b.count)));
     b.topUAList=Object.entries(b.topUA).sort((a,b)=>b[1]-a[1]).slice(0,5);
     delete b.uniqueIPs;delete b.uniqueUrls;delete b.rts;delete b.topUA;
   }
@@ -1079,7 +1164,8 @@ function analyze(records,cfg,onProgress){
   // Verification is sampled on huge files for speed. Counts below are SCALED to
   // the full analyzed set and the UI labels the sampled base explicitly.
   let vV=0,vS=0,vK=0;const doFull=normed.length<=50000;const sZ=doFull?normed.length:Math.min(normed.length,10000);
-  for(let i=0;i<sZ;i++){const v=verifyBot(normed[i],cls[i]);for(const c of Object.values(v)){if(c.s==='verified'||c.s==='consistent'||c.s==='expected'||c.s==='residential'||c.s==='heuristic-match')vV++;else if(c.s==='suspicious'||c.s==='inconsistent')vS++;else vK++}}
+  const ipDb=getBotIpDb();
+  for(let i=0;i<sZ;i++){const v=verifyBot(normed[i],cls[i],ipDb);for(const c of Object.values(v)){if(c.s==='verified'||c.s==='consistent'||c.s==='expected'||c.s==='residential'||c.s==='heuristic-match')vV++;else if(c.s==='suspicious'||c.s==='inconsistent')vS++;else vK++}}
   const vScale=doFull?1:(normed.length/sZ);
   const vsScaled={verified:Math.round(vV*vScale),suspicious:Math.round(vS*vScale),skipped:Math.round(vK*vScale)};
 
@@ -1110,7 +1196,7 @@ function analyze(records,cfg,onProgress){
   try{jsShell=detectJsShell(normed,cls,{});}catch(e){}
   adv('Counting UNVERIFIED spoofed AI fetches...');
   let spoof={claimed:0,verified:0,unverified:0,unverifiedPct:0,byBot:[],topIPs:[]};
-  try{spoof=countUnverified(normed,cls,typeof BOT_IP_DATA!=='undefined'?BOT_IP_DATA:null);}catch(e){}
+  try{spoof=countUnverified(normed,cls,ipDb);}catch(e){}
   adv('Running anomaly ML-lite...');
   let anomalies={bursts:[],not404:[],globalMean:0,globalSd:0,hours:0,slack:'no bursts'};
   try{anomalies=detectAnomalies(normed,cls);}catch(e){}
@@ -1139,10 +1225,10 @@ function analyze(records,cfg,onProgress){
   const _preset=(cfg&&cfg.preset)||cfgPresetName(cfg)||'Custom';
   return{
     summary:{totalRecords:total,totalBytes,totalBytesFmt:fmtB(totalBytes),uniqueIPs:new Set(normed.filter(r=>r.ip).map(r=>r.ip)).size,uniqueURLs:_seen.size,
-      dateRange:{start:dateStart,end:dateEnd},timeRange:{start:dateStart,end:dateEnd,durationMs},
-      avgMs:allRT.length?avg(allRT)*1000:null,p95Ms:allRT.length?pctl(allRT,95)*1000:null,p99Ms:allRT.length?pctl(allRT,99)*1000:null,
+      dateRange:{start:dateStart,end:dateEnd},timeRange:{start:dateStart,end:dateEnd,durationMs},dbIpSources:(ipDb||[]).length,
+      dbVersion:BOT_DB_VERSION,dbSnapshot:getSnapshotDate(),avgMs:allRT.length?avg(allRT)*1000:null,p95Ms:allRT.length?pctl(allRT,95)*1000:null,p99Ms:allRT.length?pctl(allRT,99)*1000:null,
       botsDetected:Object.keys(botData).length,humanPct:total?humanCount/total*100:0,botPct:total?(total-humanCount)/total*100:0},
-    botData,tierData,vs:{verified:vsScaled.verified,suspicious:vsScaled.suspicious,skipped:vsScaled.skipped,matches:vsScaled.verified,unusual:vsScaled.suspicious,informational:vsScaled.skipped,sampled:!doFull,sampleSize:sZ,verifySampled:!doFull,verifyBase:sZ,totalRecords:normed.length},crawlBud,traps,costs,aiMatrix,tp,sec,stealth,jsShell,spoof,anomalies,edgeRules,cfg,durationMs,preset:_preset,_records:records,_urlSet};
+    botData,tierData,hostData,vs:{verified:vsScaled.verified,suspicious:vsScaled.suspicious,skipped:vsScaled.skipped,matches:vsScaled.verified,unusual:vsScaled.suspicious,informational:vsScaled.skipped,sampled:!doFull,sampleSize:sZ,verifySampled:!doFull,verifyBase:sZ,totalRecords:normed.length},crawlBud,traps,costs,aiMatrix,tp,sec,stealth,jsShell,spoof,anomalies,edgeRules,cfg,durationMs,preset:_preset,_urlSet};
 }
 /* Reverse-lookup: which named preset (if any) matches these exact rates?
  * Used so analyze() can stamp preset:'AWS CloudFront' vs 'Custom' even when
@@ -1163,7 +1249,7 @@ const TC={search_engine:'b-green',ai_search_index:'b-cyan',ai_user_fetch:'b-blue
 
 function mkTable(headers,rows){let h='<div class="tbl-wrap"><table class="dt"><thead><tr>';for(const th of headers)h+=th;h+='</tr></thead><tbody>';for(const row of rows)h+=row;h+='</tbody></table></div>';return h}
 function th(t,cls=''){return `<th${cls?' class="'+cls+'"':''}>${t}</th>`}
-function td(t,cls=''){return `<td${cls?' class="'+cls+'"':''}>${t}</td>`}
+function td(t,cls='',attrs=''){return `<td${cls?' class="'+cls+'"':''}${attrs?' '+attrs:''}>${t}</td>`}
 
 
 
@@ -1249,7 +1335,7 @@ function renderTab2(A){
   h+='<div class="card"><h3>Module 2: Multi-Layer Bot Verification</h3>'+
     '<p>Each request checked through four heuristic layers. These are <strong>signals, not proof</strong> — they help identify likely spoofing but cannot provide definitive verification in a browser-only environment.</p>'+
     '<div class="infobox" style="border-left-color:var(--amber)"><strong>Important limitation:</strong> True reverse DNS, TLS fingerprinting (JA3/JA4), and ASN lookups require server-side network access. This tool uses the best available heuristics from your log data.</div>'+
-    '<div class="sr"><span class="sr-l">Bot IP DB (data/bot-ips.json)</span><span class="sr-v">v'+BOT_DB_VERSION+' · IP JSON '+BOT_IP_JSON_DATE+' ('+dbAge+' days old'+(dbAge>14?' — <strong>refresh via npm run fetch-ips</strong>':' · fresh')+')</span></div></div>';
+    '<div class="sr"><span class="sr-l">Bot IP DB (data/bot-ips.json)</span><span class="sr-v">signatures '+BOT_DB_VERSION+' · snapshot '+getSnapshotDate()+' ('+dbAge+' days old'+(dbAge>14?' — <strong>refresh via npm run fetch-ips</strong>':' · fresh')+')</span></div></div>';
   try{
     const sp=A.spoof||{claimed:0,verified:0,unverified:0,unverifiedPct:0,byBot:[],topIPs:[]};
     if(sp.claimed>0){
@@ -1284,7 +1370,7 @@ function renderTab2(A){
   }catch(e){}
   try{
     const sp2=(typeof A!=='undefined'&&A.spoof)?A.spoof:null;
-    if(sp2&&sp2.topIPs&&sp2.topIPs.length)h+='<div class="card"><h3>Web Bot Auth signal</h3><p style="font-size:12px">Cloudflare adds <code>cf-web-bot-auth</code> / signed-fetch headers at edge. If your Logpush export includes it, <code>norm()</code> surfaces it as <code>wba</code> and counts as a strong positive alongside IP JSON. No header in this window = enable the Logpush field, then re-run. Frog 7.0 verify-on-import parity: use batch verify above.</p></div>';
+    if(sp2&&sp2.topIPs&&sp2.topIPs.length)h+='<div class="card"><h3>Web Bot Auth signal</h3><p style="font-size:12px">Cloudflare adds <code>cf-web-bot-auth</code> / signed-fetch headers at edge. If your Logpush export includes it, <code>norm()</code> surfaces it as <code>wba</code> and counts as a strong positive alongside IP JSON. No header in this window = enable the Logpush field, then re-run.</p><p style="font-size:11px;color:var(--text-3)"><strong>Limit:</strong> '+esc(WBA_DISCLAIMER)+'</p></div>';
   }catch(e){}
   el.innerHTML=h;
   const rb=document.getElementById('rdns-btn');
@@ -1436,8 +1522,9 @@ function renderTab5(A){
      ['PerplexityBot','search-index','210 : 1','ALLOW @120/min — best search ROI'],
      ['ClaudeBot (training)','training','~5,143 : 1','Block freely (was 20,583:1 — improved, still worst)'],
      ['GPTBot / CCBot / Bytespider','training','∞ (zero referrals)','Block freely — zero live citation loss']].map(([b,cl,ratio,pol])=>'<tr><td><strong>'+b+'</strong></td><td>'+cl+'</td>'+td(ratio,'n')+'<td style="font-size:11px">'+pol+'</td></tr>'))+
-    '<p style="font-size:11px;color:var(--text-3);margin-top:8px"><strong>Disclaimer (screenshot-safe):</strong> '+esc(AI_MATRIX_DISCLAIMER)+'</p>'+
-    '</div>';
+     '<p style="font-size:11px;color:var(--text-3);margin-top:8px"><strong>Disclaimer (screenshot-safe):</strong> '+esc(AI_MATRIX_DISCLAIMER)+'</p>'+
+     '<p style="font-size:11px;color:var(--text-3);margin-top:8px"><strong>llms.txt evidence:</strong> '+esc(LLMS_EVIDENCE)+'</p>'+
+     '</div>';
   try{
     h+='<div class="card"><h3>Citation-gap closer — bot vs browser</h3><p style="font-size:12px">Paste a URL to generate the exact <code>curl -A</code> harness (GPTBot vs browser byte diff) + citation-killer check. In-browser fetch is CORS-limited — curl is truth.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><input id="gap-url" placeholder="https://example.com/page" style="flex:1;min-width:220px;font-family:var(--mono);padding:7px 10px;border:1px solid var(--border);border-radius:6px"><button class="btn-primary" id="gap-btn">Generate harness</button></div><div id="gap-out" style="margin-top:8px"></div></div>';
   }catch(e){}
@@ -1504,7 +1591,20 @@ function renderTab6(A){
     '<div><h4>429 + Retry-After + allowlist</h4><p>Rate-limit aggressive bots with <code>429 Too Many Requests</code> + <code>Retry-After: 30</code>. Allowlist verified search (Google/Bing rDNS) so you never 429 revenue crawls. Rules above already use this pattern.</p></div>'+
     '<div><h4>503 + Retry-After for origin protection</h4><p>Under load, shed bot traffic first with <code>503 Service Unavailable</code> + <code>Retry-After: 60</code> — crawlers back off, humans retry. Pair with the Cloudflare AI Crawl Control mapping above.</p></div>'+
     '</div></div>';
+  h+='<div class="card"><h3>Enterprise Handoff — policy-as-code, SIEM, FinOps</h3>'+
+    '<p style="font-size:12px">Same analysis, machine-readable formats for the teams that actually enforce and pay the bill. No telemetry — these are local file downloads.</p>'+
+    '<p><button class="btn-outline" id="rego-dl">OPA / Rego ↓</button> <button class="btn-outline" id="tf-dl">Terraform WAF ↓</button> <button class="btn-outline" id="hec-dl">Splunk HEC ↓</button> <button class="btn-outline" id="showback-dl">FinOps showback CSV ↓</button> <button class="btn-outline" id="persist-toggle"> Remember projects (opt-in)</button></p>'+
+    '<p id="persist-note" style="font-size:11px;color:var(--text-3)">Filenames are redacted until you opt in. Projects and audit events stay in this browser only (metadata and rule bundles, never raw log rows).</p></div>';
   el.innerHTML=h;
+  try{
+    const addDl=(id,name,fn,type)=>{const b=document.getElementById(id);if(b)b.onclick=()=>downloadFile(name,fn(A),type||'text/plain');};
+    addDl('rego-dl','botledger-policy.rego',genRegoPolicy);
+    addDl('tf-dl','botledger-waf.tf',genTerraformPolicy);
+    addDl('hec-dl','botledger-hec.jsonl',genSplunkHec,'application/x-ndjson');
+    addDl('showback-dl','botledger-showback.csv',genShowbackCsv,'text/csv');
+    const pt=document.getElementById('persist-toggle');
+    if(pt){pt.textContent=isPersistenceEnabled()?'✓ Projects enabled (click to disable)':'Remember projects (opt-in)';pt.onclick=()=>{const on=!isPersistenceEnabled();setPersistenceOptIn(on);pt.textContent=on?'✓ Projects enabled (click to disable)':'Remember projects (opt-in)';addAuditEvent({action:'persistence-optin',enabled:on});};}
+  }catch(e){}
   try{
     const bq=document.getElementById('bq-dl-btn');if(bq)bq.onclick=()=>exportBQPack();
     const bd=document.getElementById('bundle-dl');if(bd)bd.onclick=()=>{try{const b=genPolicyBundle(A,{});downloadFile('robots.txt',b.robots,'text/plain');setTimeout(()=>downloadFile('llms.txt',b.llms,'text/plain'),300);setTimeout(()=>downloadFile('crawlers.json',b.crawlers,'application/json'),600);setTimeout(()=>downloadFile('security.txt',b.security,'text/plain'),900);}catch(e){}};
@@ -1592,7 +1692,27 @@ function renderTab8(A){
     for(const[ref,cnt] of A.tp.topRef)h+='<div class="bar-r"><div class="bar-l" title="'+esc(ref)+'">'+esc(ref.length>32?ref.substring(0,30)+'...':ref)+'</div><div class="bar-t"><div class="bar-f cyan" style="width:'+Math.max(cnt/mR*100,2)+'%"></div></div><div class="bar-v">'+fmtN(cnt)+'</div></div>';
     h+='</div></div>';
   }
+  h+='<div class="card"><h3>AI Referral Funnel (GA4 / Plausible CSV — local import, no telemetry)</h3>'+
+    '<p style="font-size:12px">Paste a CSV with <code>source, landingPage, sessions, conversions, market</code> to measure crawled → AI-referred → converted paths. Citation is never inferred from a log line — use the prompt list to check it. Benchmarks: median '+AI_MARKET_BENCHMARKS.aiToOrganic.median+' AI visits per 100 organic.</p>'+
+    '<textarea id="referral-csv" rows="4" style="width:100%;font-family:var(--mono);font-size:11px" placeholder="source,landingPage,sessions,conversions,market&#10;chatgpt,/pricing,120,6,US"></textarea>'+
+    '<p><button class="btn-primary" id="referral-btn">Run Funnel Join</button> <button class="btn-outline" id="experiment-btn">Build before/after experiment (vs last upload)</button></p>'+
+    '<div id="referral-out" aria-live="polite"></div></div>';
   el.innerHTML=h;
+  try{
+    const rb=document.getElementById('referral-btn');
+    if(rb)rb.onclick=()=>{
+      const out=document.getElementById('referral-out');const txt=(document.getElementById('referral-csv')||{}).value||'';
+      try{const f=joinReferralFunnel(A,txt);out.innerHTML='<div class="rec green"><strong>'+fmtN(f.aiReferredPaths)+' AI-referred paths · '+fmtN(f.conversionTotal)+' conversions</strong><p>'+fmtN(f.crawledUrls)+' unique crawled URLs · '+fmtN(f.referredNotCrawled)+' referred-but-never-crawled · '+fmtN(f.crawledNotReferred)+' crawled-but-never-referred.</p><p style="font-size:11px">'+esc(f.disclaimer)+'</p></div>'+
+        mkTable([th('Path'),th('AI sessions','n'),th('Conversions','n'),th('Crawled')],f.rows.slice(0,25).map(r=>'<tr><td>'+esc(r.path)+'</td>'+td(fmtN(r.sessions),'n')+td(fmtN(r.conversions),'n')+'<td>'+(r.crawled?'<span class="badge b-green">yes</span>':'<span class="badge b-amber">no</span>')+'</td></tr>'));
+      }catch(e){out.innerHTML='<span class="badge b-red">ERROR</span> '+esc(e.message||String(e));}
+    };
+    const eb=document.getElementById('experiment-btn');
+    if(eb)eb.onclick=()=>{
+      const out=document.getElementById('referral-out');
+      if(!previousAnalysis){out.textContent='No previous upload in this session — load a second log to build a before/after experiment.';return;}
+      out.innerHTML='<div class="code"><code>'+esc(genExperimentRunner(A,previousAnalysis))+'</code></div>';
+    };
+  }catch(e){}
   try{
     const ds=document.getElementById('diff-save');if(ds)ds.onclick=()=>exportSummaryJSON(A);
     const dd=document.getElementById('diff-dl');if(dd)dd.onclick=()=>exportSummaryJSON(A);
@@ -2576,7 +2696,7 @@ function renderHowto(){
 }
 
 /* ==== Q: CONTROLLER ==== */
-let currentAnalysis=null,currentCfg={cdnEgress:0.09,request10K:0.0075,ssr1K:0,preset:'AWS CloudFront (default)'},currentPreset='AWS CloudFront (default)';
+let currentAnalysis=null,previousAnalysis=null,currentCfg={cdnEgress:0.09,request10K:0.0075,ssr1K:0,preset:'AWS CloudFront (default)'},currentPreset='AWS CloudFront (default)';
 function showPage(id){document.querySelectorAll('.page').forEach(p=>p.classList.remove('active-page'));document.querySelectorAll('.sb-btn,.nav-btn[data-section]').forEach(b=>b.classList.remove('active'));const sec=document.getElementById('sec-'+id);if(sec)sec.classList.add('active-page');document.querySelectorAll(`[data-section="${id}"]`).forEach(el=>{if(el.classList.contains('nav-btn'))el.classList.add('active')});try{window.scrollTo({top:0,behavior:'smooth'})}catch(e){window.scrollTo(0,0)}}
 function showTab(id){document.querySelectorAll('.tp').forEach(p=>p.classList.remove('active-tp'));document.querySelectorAll('.tb').forEach(b=>b.classList.remove('active'));document.getElementById(id).classList.add('active-tp');document.querySelector(`[data-tab="${id}"]`).classList.add('active')}
 
@@ -2594,6 +2714,7 @@ function processRecords(records,file,meta){
       document.getElementById('info-bar').classList.remove('hidden');
       document.getElementById('live-monitor-bar').classList.remove('hidden');
       const run=()=>{
+        if(currentAnalysis)previousAnalysis=currentAnalysis;
         currentAnalysis=analyze(records,currentCfg,(pct,msg)=>{document.getElementById('progress-fill').style.width=pct+'%';document.getElementById('progress-label').textContent=msg;document.getElementById('progress-pct').textContent=pct+'%'});
         try{currentAnalysis._guessMode=isGuessMode(meta);currentAnalysis._lowConfidence=meta.lowConfidence||{};currentAnalysis.stride=meta.stride||1;currentAnalysis.totalLines=meta.totalLines||records.length;}catch(e){}
         // analyze() already builds a full deduped _urlSet (100k cap). Keep it —
@@ -2612,7 +2733,7 @@ function processRecords(records,file,meta){
       // Web Worker path if available (js/worker.js), else main thread
       try{
         if(records.length>20000&&typeof Worker!=='undefined'){
-          const w=new Worker('./js/worker.js?v=2.0.0');
+          const w=new Worker('./js/worker.js?v=2.4.0');
           w.onmessage=ev=>{const{type,pct,msg,result,error}=ev.data||{};if(type==='progress'){document.getElementById('progress-fill').style.width=pct+'%';document.getElementById('progress-label').textContent=msg;          }else if(type==='done'){w.terminate();currentAnalysis=result;try{currentAnalysis._guessMode=isGuessMode(meta);currentAnalysis._lowConfidence=meta.lowConfidence||{};currentAnalysis.stride=meta.stride||1;currentAnalysis.totalLines=meta.totalLines||records.length;}catch(e){}if(!currentAnalysis._urlSet||!currentAnalysis._urlSet.length){currentAnalysis._urlSet=[...new Set(records.map(r=>{try{return norm(r).uri.split('?')[0]}catch(e){return null}}).filter(Boolean))].slice(0,100000);}document.getElementById('progress-wrap').classList.add('hidden');document.getElementById('results').classList.remove('hidden');renderAll(currentAnalysis);if(meta.stride>1)showSampleBanner(meta.stride,records.length,meta.totalLines,meta.readMs||0);if(meta.lowConfidence&&meta.lowConfidence['w3c-guess'])showGuessWarning(meta.lowConfidence['w3c-guess']);wireExportButtons();recordHistory(records,file);}else if(type==='error'){w.terminate();run();}};
           w.onerror=()=>{try{w.terminate()}catch(e){}run();};
           w.postMessage({records,cfg:currentCfg});
@@ -2695,6 +2816,10 @@ async function processFiles(files){
  * Pay Per Crawl v2, Web Bot Auth batch verify, 4-file policy bundle, citation-gap
  * closer, Bot Dynamics, BQ streaming, freshness fallback, guess-mode guard) ==== */
 const AI_MATRIX_DISCLAIMER='Directional crawl-to-referral ratios (OAI ~85:1, Perplexity ~210:1, Claude ~5,143:1): measured medians from public 2026 studies + your logs — NOT guarantees. Ranges, not promises. Confirm against YOUR analytics before blocking. Logs prove fetch, not citation.';
+const LLMS_EVIDENCE='2026 evidence: Ahrefs studied 137,210 domains (15 Jun 2026) — ~28% adoption (upper bound, SEO-skewed panel) and 97% of llms.txt files never read by AI crawlers. Trakkr (37,894 domains) found no significant citation difference (p=0.85). llms.txt is a preference declaration, NOT a citation lever.';
+const PPC_DISCLAIMER='Scenario model — NOT a Cloudflare product guarantee. Pay Per Crawl is a closed beta with ONE price per zone (not per path); /robots.txt, /sitemap.xml, /security.txt, /.well-known/security.txt and /crawlers.json are always free. The per-path prices below are hypothetical origin-side monetization.';
+const WBA_DISCLAIMER='Web Bot Auth (RFC 9421) detection here = SIGNATURE-HEADER OBSERVED, not cryptographically verified. Confirm the Signature-Agent key directory server-side before treating it as proof of identity. Cloudflare also changed the rule in 2026: Verified no longer means allowed — category and content-use signals decide.';
+const ACCOUNTABLE_OPERATORS=['Apple','Google','Microsoft'];
 const FALLBACK_PIN={date:BOT_IP_JSON_DATE,note:'Pinned fallback snapshot ships in data/bot-ips.json — used when weekly fetch fails. UI shows "last good" banner, never silent stale.'};
 function getFreshnessStatus(nowMs){
   const age=botDbAgeDays(nowMs);
@@ -2711,6 +2836,31 @@ const CLOUDFLARE_SEPT_DEFAULTS={
   version:'2026.09.15',training:'block',agent:'block-on-ad-pages',search:'allow',
   note:'Cloudflare AI Crawl Control Sept-15-2026 defaults: block training + agent bots on ad pages for new domains; allow search-only. Apply via Dashboard > Security > AI Crawl Control or the WAF rule below.'
 };
+/* 2026-09-15: Cloudflare replaced Managed Robots.txt with Bot Preference Sync
+ * and introduced the "Accountable" designation. Verified no longer means
+ * allowed (July 2026) — category + content-use preferences decide access. */
+function genBotPreferenceSync(botData){
+  const bd=botData||{};
+  const counts={training:0,search:0,agent:0};
+  for(const b of Object.values(bd)){
+    const t=normalizeTier(b.tier);
+    if(t==='ai_training')counts.training+=b.count||0;
+    else if(t==='ai_search_index'||t==='search_engine')counts.search+=b.count||0;
+    else if(t==='ai_user_fetch')counts.agent+=b.count||0;
+  }
+  const text=[
+    '# Bot Preference Sync (replaces Managed Robots.txt, Cloudflare 2026-09-15)',
+    '# Set once here; Cloudflare propagates to supported crawlers. Verified ≠ allowed.',
+    'search: allow  # '+counts.search+' search-index hits in this window',
+    'ai-training: disallow  # '+counts.training+' training hits in this window',
+    'ai-agents: block-on-ad-pages  # '+counts.agent+' user-fetch hits stay allowed off ad pages',
+    '# Accountable operators (met criteria or committed to a timeline): '+ACCOUNTABLE_OPERATORS.join(', '),
+    '# Non-accountable mixed-use crawlers are blocked when "Disallow AI Training" is on.',
+    '# Content Signals (2025-09-24) complement these controls: see robots.txt.'
+  ].join('\n');
+  return {version:'2026.09.15',controls:{search:'allow',aiTraining:'disallow',aiAgents:'block-on-ad-pages'},
+    accountable:ACCOUNTABLE_OPERATORS,verifiedNotAllowed:true,counts,text};
+}
 const BOTBASE_TAXONOMY=[
   {botbase:'AI Training',tier:'ai_training',policy:'Block freely @ 60/min (20 aggressive). Zero live citation loss.'},
   {botbase:'AI Search / Retrieval',tier:'ai_search_index',policy:'ALLOW @ 120/min (60 aggressive), 429 + Retry-After only. Never hard block.'},
@@ -2742,7 +2892,10 @@ function genSept2026Defaults(botData){
     '',
     '# Rate-limit companions (ALLOW, never block):',
     '# OAI-SearchBot/PerplexityBot/Claude-SearchBot -> 120/min/IP, exceed => 429 + Retry-After: 30',
-    '# ChatGPT-User/Perplexity-User/Claude-User -> allow + log, abuse ceiling 300/min => 429 + Retry-After: 10'
+    '# ChatGPT-User/Perplexity-User/Claude-User -> allow + log, abuse ceiling 300/min => 429 + Retry-After: 10',
+    '',
+    '# Accountable operators (Apple/Google/Microsoft) + Bot Preference Sync replace Managed Robots.txt.',
+    '# Verified no longer means allowed (July 2026) — category + Content-Signal preferences decide.'
   ].join('\n');
   const diff=[
     'Diff vs YOUR logs: training '+tN.toLocaleString()+' req would newly BLOCK on /ads/*;',
@@ -2750,7 +2903,8 @@ function genSept2026Defaults(botData){
     'user-fetch '+aN.toLocaleString()+' req stays ALLOWED (agent rule is ad-page scoped).',
     training.length?'Top training to verify before enforcing: '+training.sort((a,b)=>b.count-a.count).slice(0,5).map(x=>x.bot+' ('+x.count+')').join(', '):'No training bots in this window — rule is no-op until they appear.'
   ].join(' ');
-  return {defaults:CLOUDFLARE_SEPT_DEFAULTS,waf,diff,training,search,agent,counts:{training:tN,search:sN,agent:aN}};
+  return {defaults:CLOUDFLARE_SEPT_DEFAULTS,waf,diff,training,search,agent,counts:{training:tN,search:sN,agent:aN},
+    preferenceSync:genBotPreferenceSync(botData),accountable:ACCOUNTABLE_OPERATORS,verifiedNotAllowed:true};
 }
 /* P0-2: Pay Per Crawl v2 — per-path pricing (not single numbers), origin
  * crawler-price header generator, dynamic Worker, Discovery checklist, CFO model. */
@@ -2761,7 +2915,10 @@ function genPayPerCrawlV2(opts){
   const api=opts.apiPaths||['/api/*'];
   const pFree=0, pPremium=opts.premiumPrice!=null?opts.premiumPrice:0.05, pApi=opts.apiPrice!=null?opts.apiPrice:0.25;
   const nginx=[
-    '# Pay Per Crawl v2 — per-path pricing (origin-enforced, Cloudflare 402 beta)',
+    '# REAL Cloudflare shape (closed beta): ONE price per zone, 402 + crawler-price header.',
+    '# Always free: /robots.txt /sitemap.xml /security.txt /.well-known/security.txt /crawlers.json.',
+    '# '+PPC_DISCLAIMER,
+    '# HYPOTHETICAL origin-side per-path scenario below (NOT a Cloudflare feature):',
     '# FREE: '+free.join(', ')+'  -> always 200 for legit crawlers',
     '# PREMIUM $'+pPremium.toFixed(2)+': '+premium.join(', '),
     '# API $'+pApi.toFixed(2)+': '+api.join(', '),
@@ -2824,7 +2981,8 @@ function genPayPerCrawlV2(opts){
     '# curl -A "ChatGPT-User/1.0" -i https://YOUR-DOMAIN/premium/x | head -5    # expect 200 (never charge users)',
     '# curl -A "GPTBot/1.0" -H "X-Crawl-Token: PARTNER" -i https://YOUR-DOMAIN/api/ # expect 200 (allowlisted)'
   ].join('\n');
-  return {nginx,worker,discovery,harness,pricing:{free,pFree,premium,pPremium,api,pApi}};
+  return {nginx,worker,discovery,harness,pricing:{free,pFree,premium,pPremium,api,pApi},
+    disclaimer:PPC_DISCLAIMER,zonePrice:{model:'one-price-per-zone',beta:'closed',freePaths:['/robots.txt','/sitemap.xml','/security.txt','/.well-known/security.txt','/crawlers.json']}};
 }
 function calcPayPerCrawlRecovery(botData,pricePerReq){
   const p=pricePerReq!=null?pricePerReq:0.02;
@@ -2837,7 +2995,7 @@ function calcPayPerCrawlRecovery(botData,pricePerReq){
   const total=rows.reduce((s,r)=>s+r.recoverable,0);
   const top=rows[0];
   const headline=top?('If you charge $'+p.toFixed(2)+' and '+top.bot+' hits '+top.hits.toLocaleString()+'/mo = $'+top.recoverable.toLocaleString(undefined,{maximumFractionDigits:0})+'/mo recoverable (training only — search/user never charged).'):('No training hits in window.');
-  return {pricePerReq:p,rows:rows.slice(0,20),totalMonthly:total,headline,disclaimer:'Projection range from YOUR log window scaled to 30d — not a guarantee. Confirm volume stability 4+ weeks before quoting.'};
+  return {pricePerReq:p,rows:rows.slice(0,20),totalMonthly:total,headline,disclaimer:'Projection range from YOUR log window scaled to 30d — not a guarantee. Confirm volume stability 4+ weeks before quoting. '+PPC_DISCLAIMER};
 }
 /* P0-3: Web Bot Auth + one-click batch verify for top UNVERIFIED IPs.
  * Cloudflare adds `cf-web-bot-auth` / signed fetch headers; origin logs can carry
@@ -2846,8 +3004,8 @@ function calcPayPerCrawlRecovery(botData,pricePerReq){
 function detectWebBotAuth(rec){
   if(!rec)return {present:false};
   const v=rec.wba||rec.cf_web_bot_auth||rec.web_bot_auth||rec['cf-web-bot-auth']||rec['web-bot-auth']||rec.webBotAuth||rec.cf_pay_per_crawl||rec.crawler_price||'';
-  if(v)return {present:true,value:String(v).slice(0,120),note:'Web Bot Auth / pay-per-crawl header present — signed fetch, treat as strong positive alongside IP JSON.'};
-  return {present:false,note:'No Web Bot Auth header in this log row (needs Cloudflare log field enabled).'};
+  if(v)return {present:true,value:String(v).slice(0,120),note:'Signature-header observed — NOT cryptographically verified (RFC 9421 key-directory check required server-side). Strong positive alongside IP JSON.'};
+  return {present:false,note:'No Web Bot Auth header in this log row (enable the Cloudflare Logpush field). Signature presence alone is never proof.'};
 }
 function genBatchVerifyCommands(topIPs){
   const ips=(topIPs||[]).map(x=>Array.isArray(x)?x[0]:x.ip||x).filter(Boolean).slice(0,20);
@@ -2893,7 +3051,7 @@ function genSecurityTxt(opts){
 }
 function genPolicyBundle(analysis,opts){
   opts=opts||{};
-  const robots=genEdgeRules({},{hvIPs:[]}).robots;
+  const robots=genRobotsTxt(opts);
   const llms=genLlmsTxt(analysis);
   const crawlers=genCrawlersJson((analysis&&analysis.botData)||{});
   const security=genSecurityTxt(opts);
@@ -2911,6 +3069,10 @@ function checkPolicyConsistency(o){
     if(allows.has(b)&&o.cfBlocksTraining!==false)issues.push('INFO: You ALLOW '+b+' in robots while Cloudflare blocks training — training will still 403 at edge (edge wins). Tighten robots to Disallow.');
   }
   if((o.robotsDisallows||[]).includes('OAI-AdsBot'))issues.push('REVENUE RISK: You Disallow OAI-AdsBot — breaks ChatGPT shopping checks on ecommerce. Remove it.');
+  if(o.contentSignals){
+    if(o.contentSignals.aiTrain==='yes'&&o.cfBlocksTraining!==false)issues.push('CONFLICT: Content-Signal ai-train=yes but AI training is blocked at edge — preferences and enforcement disagree. Pick one policy and document it.');
+    if(o.contentSignals.aiInput==='no'&&o.cfAllowsSearch!==false)issues.push('REVIEW: ai-input=no may limit retrieval/answer grounding while search crawlers are still allowed.');
+  }
   if(!issues.length)issues.push('OK: no robots-vs-edge conflicts detected in the checked set.');
   return issues;
 }
@@ -3004,7 +3166,191 @@ function guardEdgeRules(edgeRules,meta){
   }
   return {blocked:false,rules:edgeRules,notice:''};
 }
-if(typeof module!=='undefined'&&module.exports){module.exports={classifyBot,norm,parseTime,verifyBot,detectStealth,detectJsShell,countUnverified,detectAnomalies,diffAnalyses,estimateEdgeBlocked,genBQPack,joinTriple,cfoContext,isChromeUA,cloudOf,botDbAgeDays,verifyRdnsDoh,reverseIPv4,loadHistory,saveHistoryEntry,clearHistory,encodeCfg,decodeCfg,genRdnsChecklist,detectTraps,calcCosts,crawlBudget,trafficP,security,genEdgeRules,genRobotsTxt,genLlmsTxt,genCfAICrawlJSON,gen402Example,genPromptList,exportLogsCSV,BQ_SAMPLE_SQL,analyze,parseCombinedLine,parseALBLine,parseTextLogs,joinCrawlGsc,parseGscCsv,genSample,genSampleStream,sampleTargetRecords,mulberry32,SAMPLE_SEED_DEFAULT,parseLine,readFileRecords,readFilesRecords,ANALYZE_CAP,normalizeIP,ipInCidr,ipMatchesAny,normalizeTier,migrateLegacyTier,BOT_IP_SOURCES,BOTS,RATE_POLICY,TRAPS,THREATS,COST_PRESETS,DEFAULT_COSTS,cfgPresetName,BOT_DB_VERSION,BOT_IP_JSON_DATE,CLOUDFLARE_SEPT_DEFAULTS,BOTBASE_TAXONOMY,genSept2026Defaults,genPayPerCrawlV2,calcPayPerCrawlRecovery,detectWebBotAuth,genBatchVerifyCommands,verifyTopUnverifiedBatch,genCrawlersJson,genSecurityTxt,genPolicyBundle,checkPolicyConsistency,genCitationGapCommands,detectCitationKillers,fetchCitationGap,genBotDynamics,genTicketText,overlayGscClicks,genBQStreamingPack,getFreshnessStatus,FALLBACK_PIN,AI_MATRIX_DISCLAIMER,isGuessMode,guardEdgeRules};}
+/* ==== N: ENTERPRISE 2026 — referral funnel, projects/audit, policy-as-code, FinOps ==== */
+/* Directional benchmarks only. Dated URLs in SOURCES.md. Never presented as causal. */
+const AI_MARKET_BENCHMARKS={
+  citations:{jun2025:1.6,may2026:6.8,source:'Similarweb 2026-07-29'},
+  byVertical:{travel:23,automotive:20,professionalServices:4},
+  aiToOrganic:{median:2.27,unit:'AI visits per 100 organic',source:'Ahrefs / Search Engine Land 2026-11-30'},
+  chatgptReferralSharePct:89.1,sourcePanel:'Trakkr GA4 panel, 7,066 properties',
+  localDomainCitationPct:{US:0.33,UK:16.45,FR:33.67,DE:51.11},
+  note:'Modeled third-party panel estimates — directional benchmarks, not guarantees or causal proof. Logs prove fetch, never citation.'
+};
+function splitCsvLine(line){
+  const out=[];let cur='',q=false;
+  for(let i=0;i<line.length;i++){
+    const ch=line[i];
+    if(ch==='"'){if(q&&line[i+1]==='"'){cur+='"';i++;}else q=!q;}
+    else if(ch===','&&!q){out.push(cur);cur='';}
+    else cur+=ch;
+  }
+  out.push(cur);return out;
+}
+/* GA4 / Plausible CSV import — no telemetry, no API call. Accepts columns
+ * source|channel, landingPage|page|url, sessions|visits, conversions|keyEvents,
+ * optional market|country. Returns normalized rows + detected header. */
+function parseReferralCsv(text){
+  const lines=String(text||'').split(/\r?\n/).filter(l=>l.trim());
+  if(lines.length<2)return {header:[],rows:[]};
+  const header=splitCsvLine(lines[0]).map(h=>h.trim().toLowerCase());
+  const col=(names,def)=>{for(const n of names){const i=header.indexOf(n);if(i>=0)return i;}return def;};
+  const iSource=col(['source','channel','medium','referrer'],0);
+  const iPage=col(['landingpage','landing page','page','url','path'],1);
+  const iSess=col(['sessions','visits','pageviews','events'],2);
+  const iConv=col(['conversions','keyevents','transactions','goals'],-1);
+  const iMarket=col(['market','country','locale','region'],-1);
+  const rows=[];
+  for(const ln of lines.slice(1)){
+    const c=splitCsvLine(ln);
+    const source=(c[iSource]||'').trim();
+    if(!source)continue;
+    rows.push({source,page:(c[iPage]||'/').trim(),sessions:Math.max(0,parseInt(c[iSess],10)||0),
+      conversions:iConv>=0?Math.max(0,parseInt(c[iConv],10)||0):null,
+      market:iMarket>=0?(c[iMarket]||'').trim():''});
+  }
+  return {header,rows};
+}
+const AI_SOURCE_RE=/chatgpt|openai|oai-|perplexity|claude|gemini|google ai|ai mode|copilot|deepseek|you\.com/i;
+function pathOf(p){
+  const s=String(p||'/');
+  try{return new URL(s).pathname||'/';}catch(e){return s.split('?')[0].split('#')[0]||'/';}
+}
+/* crawled → cited(manual) → referred(GA4) → converted funnel. Citation itself
+ * is NOT inferred from a log line or a referral — it must be checked manually
+ * with the prompt list. The funnel labels that gap explicitly. */
+function joinReferralFunnel(analysis,referralInput){
+  const parsed=typeof referralInput==='string'?parseReferralCsv(referralInput):(referralInput&&referralInput.rows?referralInput:{rows:[]});
+  const crawl=new Set(((analysis&&analysis._urlSet)||[]).map(pathOf));
+  const byPath={};
+  for(const r of parsed.rows){
+    if(!AI_SOURCE_RE.test(r.source))continue;
+    const p=pathOf(r.page);
+    if(!byPath[p])byPath[p]={path:p,sessions:0,conversions:0,markets:new Set(),sources:new Set()};
+    byPath[p].sessions+=r.sessions;
+    byPath[p].conversions+=r.conversions||0;
+    if(r.market)byPath[p].markets.add(r.market);
+    byPath[p].sources.add(r.source);
+  }
+  const rows=Object.values(byPath).map(x=>({path:x.path,sessions:x.sessions,conversions:x.conversions,
+    crawled:crawl.has(x.path),markets:[...x.markets],sources:[...x.sources].slice(0,5)}));
+  rows.sort((a,b)=>b.sessions-a.sessions);
+  const markets={};
+  for(const r of parsed.rows){if(!AI_SOURCE_RE.test(r.source)||!r.market)continue;const m=r.market.toUpperCase();markets[m]=(markets[m]||0)+r.sessions;}
+  return {crawledUrls:crawl.size,aiReferredPaths:rows.length,
+    crawledNotReferred:[...crawl].filter(p=>!byPath[p]).length,
+    referredNotCrawled:rows.filter(r=>!r.crawled).length,
+    conversionTotal:rows.reduce((s,r)=>s+r.conversions,0),
+    rows:rows.slice(0,50),markets,benchmarks:AI_MARKET_BENCHMARKS,
+    disclaimer:'GA4/Plausible referrals are visible referrers only; dark AI traffic is invisible. Citation is not inferred — check it with the prompt list. '+AI_MARKET_BENCHMARKS.note};
+}
+/* Projects + audit trail. Metadata and rule bundles only — never raw log rows.
+ * Opt-in: filenames stay redacted to "upload" until setPersistenceOptIn(true). */
+const PROJECTS_KEY='lfa-projects-v1',AUDIT_KEY='lfa-audit-v1',PERSIST_KEY='lfa-persist-optin';
+function isPersistenceEnabled(){try{return localStorage.getItem(PERSIST_KEY)==='1';}catch(e){return false;}}
+function setPersistenceOptIn(on){try{localStorage.setItem(PERSIST_KEY,on?'1':'0');return true;}catch(e){return false;}}
+function loadProjects(){try{return JSON.parse(localStorage.getItem(PROJECTS_KEY)||'[]');}catch(e){return[]}}
+function loadAudit(){try{return JSON.parse(localStorage.getItem(AUDIT_KEY)||'[]');}catch(e){return[]}}
+function addAuditEvent(event){
+  try{
+    const a=loadAudit();
+    a.unshift({t:new Date().toISOString().slice(0,19).replace('T',' '),...(event||{})});
+    localStorage.setItem(AUDIT_KEY,JSON.stringify(a.slice(0,200)));
+    return a.slice(0,200);
+  }catch(e){return[]}
+}
+function saveProject(name,analysis,rules){
+  if(!isPersistenceEnabled())return {saved:false,reason:'opt-in required (setPersistenceOptIn(true))'};
+  try{
+    const projects=loadProjects();
+    const s=(analysis&&analysis.summary)||{};
+    const p={id:Date.now()+'-'+Math.random().toString(36).slice(2,7),name:String(name||'untitled'),
+      when:new Date().toISOString(),records:s.totalRecords||0,total:(analysis&&analysis.costs&&analysis.costs.total&&analysis.costs.total.all)||0,
+      blockable:(analysis&&analysis.costs&&analysis.costs.savings&&analysis.costs.savings.botBlocking)||0,
+      tierCounts:(analysis&&analysis.tierData)||{},rules:rules||null};
+    projects.unshift(p);
+    localStorage.setItem(PROJECTS_KEY,JSON.stringify(projects.slice(0,20)));
+    addAuditEvent({action:'project-save',project:p.name,id:p.id});
+    return {saved:true,project:p,projects:projects.slice(0,20)};
+  }catch(e){return {saved:false,reason:String(e.message||e)}}
+}
+function listProjects(){return loadProjects().map(p=>({id:p.id,name:p.name,when:p.when,records:p.records,total:p.total,blockable:p.blockable}));}
+function getProject(id){return loadProjects().find(p=>p.id===id)||null;}
+function deleteProject(id){
+  try{const out=loadProjects().filter(p=>p.id!==id);localStorage.setItem(PROJECTS_KEY,JSON.stringify(out));addAuditEvent({action:'project-delete',id});return out;}catch(e){return[]}
+}
+/* Policy-as-code: OPA/Rego, Cloudflare Terraform, Splunk HEC, FinOps showback. */
+function genRegoPolicy(analysis){
+  const L=['package botledger.policy','','# Generated by BOTLEDGER from YOUR log window. Review before enforcing.',
+    'default decision := "allow"',''];
+  for(const[name,b] of Object.entries((analysis&&analysis.botData)||{})){
+    const t=normalizeTier(b.tier),ua=(b.topUAList&&b.topUAList[0]&&b.topUAList[0][0])||name;
+    const lit=JSON.stringify(ua);
+    if(t==='ai_training')L.push('decision := "block" if { input.user_agent contains '+lit+'; }');
+    else if(t==='ai_search_index')L.push('decision := "rate-limit-429" if { input.user_agent contains '+lit+'; input.requests_per_minute > 120; }');
+    else if(t==='ai_user_fetch')L.push('decision := "allow" if { input.user_agent contains '+lit+'; } # 300/min abuse ceiling only');
+  }
+  L.push('','# Verified is not blanket permission (Cloudflare July 2026): category decides.');
+  return L.join('\n');
+}
+function genTerraformPolicy(analysis){
+  let rules=((analysis&&analysis.edgeRules&&analysis.edgeRules.cloudflare)||[]).slice(0,20);
+  if(!rules.length){
+    rules=Object.entries((analysis&&analysis.botData)||{}).map(([name,b])=>{
+      const t=normalizeTier(b.tier);
+      return {name,act:t==='ai_training'?'BLOCK':t==='ai_search_index'?'RATE-LIMIT 429 (Retry-After)':'ALLOW',
+        desc:t==='ai_training'?'Block '+name+' (training, zero citation risk)':t==='ai_search_index'?'Allow '+name+' at 120/min, 429 on exceed':'Allow '+name};
+    }).slice(0,20);
+  }
+  const L=['# Generated by BOTLEDGER — Cloudflare WAF via Terraform. Preview first.',
+    'variable "zone_id" { type = string }','',
+    'resource "cloudflare_waf_rule" "botledger" {','  count      = '+rules.length,'  zone_id    = var.zone_id',
+    '  description = "BOTLEDGER '+(analysis&&analysis.preset?analysis.preset:'policy')+'"','',
+    '  # Rule expressions (one per detected tier)','  expressions = ['];
+  for(const r of rules)L.push('    '+JSON.stringify(r.desc||r.act||''));
+  L.push('  ]','  action = "managed_challenge" # switch to block only after 7d preview','}');
+  return L.join('\n');
+}
+function genSplunkHec(analysis){
+  const events=[];
+  for(const[name,b] of Object.entries((analysis&&analysis.botData)||{})){
+    events.push(JSON.stringify({event:{tool:'BOTLEDGER',bot:name,tier:normalizeTier(b.tier),requests:b.count,
+      bytes:b.totalBytes,usd:(analysis&&analysis.costs&&analysis.costs.byBot&&analysis.costs.byBot[name]&&analysis.costs.byBot[name].total)||0,
+      db:BOT_DB_VERSION},sourcetype:'botledger:summary'}));
+  }
+  return events.join('\n');
+}
+function genShowbackCsv(analysis){
+  const rows=[['host','requests','bytes','usd','top_tier']];
+  for(const[h,d] of Object.entries((analysis&&analysis.hostData)||{})){
+    const tiers=Object.entries(d.byTier||{}).sort((a,b)=>b[1]-a[1]);
+    const usd=((analysis&&analysis.costs&&analysis.costs.total&&analysis.costs.total.all)||0)*(d.bytes/Math.max(1,(analysis&&analysis.summary&&analysis.summary.totalBytes)||1));
+    rows.push([h,d.count,d.bytes,usd.toFixed(4),tiers[0]?tiers[0][0]:'']);
+  }
+  return rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\n');
+}
+function genExperimentRunner(current,previous){
+  const d=diffAnalyses(previous,current),dyn=genBotDynamics(current,previous);
+  const before=(previous&&previous.costs&&previous.costs.total&&previous.costs.total.all)||0;
+  const after=(current&&current.costs&&current.costs.total&&current.costs.total.all)||0;
+  const bBlock=(previous&&previous.costs&&previous.costs.savings&&previous.costs.savings.botBlocking)||0;
+  const aBlock=(current&&current.costs&&current.costs.savings&&current.costs.savings.botBlocking)||0;
+  return ['# Experiment runner — before / after (7d minimum)',
+    '',
+    '| Metric | Before | After | Delta |',
+    '|---|---:|---:|---:|',
+    '| Total cost | $'+before.toFixed(2)+' | $'+after.toFixed(2)+' | $'+(after-before).toFixed(2)+' |',
+    '| Blockable cost | $'+bBlock.toFixed(2)+' | $'+aBlock.toFixed(2)+' | $'+(aBlock-bBlock).toFixed(2)+' |',
+    '| Records | '+fmtN((previous&&previous.summary&&previous.summary.totalRecords)||0)+' | '+fmtN((current&&current.summary&&current.summary.totalRecords)||0)+' | '+fmtN(d.recordsDelta)+' |',
+    '',
+    '## Bot deltas','',
+    ...d.bots.slice(0,20).map(x=>'- '+x.bot+': '+fmtN(x.before)+' → '+fmtN(x.after)+' ('+(x.delta>0?'+':'')+fmtN(x.delta)+')'),
+    '',
+    '## Dynamics','',
+    ...dyn.rows.slice(0,20).map(x=>'- '+x.bot+': '+x.flag+' ('+x.delta+')'),
+    '',
+    'Decision: [ ] keep  [ ] revert   GSC clicks (same weekday window): ____'].join('\n');
+}
+if(typeof module!=='undefined'&&module.exports){module.exports={getBotIpDb,AI_MARKET_BENCHMARKS,parseReferralCsv,joinReferralFunnel,isPersistenceEnabled,setPersistenceOptIn,loadProjects,saveProject,listProjects,getProject,deleteProject,loadAudit,addAuditEvent,genRegoPolicy,genTerraformPolicy,genSplunkHec,genShowbackCsv,genExperimentRunner,classifyBot,classifyBot,norm,parseTime,verifyBot,detectStealth,detectJsShell,countUnverified,detectAnomalies,diffAnalyses,estimateEdgeBlocked,genBQPack,joinTriple,cfoContext,isChromeUA,cloudOf,getSnapshotDate,botDbAgeDays,verifyRdnsDoh,reverseIPv4,loadHistory,saveHistoryEntry,clearHistory,encodeCfg,decodeCfg,genRdnsChecklist,detectTraps,calcCosts,bootstrapCostCI,crawlBudget,trafficP,security,genEdgeRules,genRobotsTxt,genLlmsTxt,genContentSignals,CONTENT_SIGNALS_POLICY,genBotPreferenceSync,ACCOUNTABLE_OPERATORS,LLMS_EVIDENCE,PPC_DISCLAIMER,WBA_DISCLAIMER,genCfAICrawlJSON,gen402Example,genPromptList,exportLogsCSV,BQ_SAMPLE_SQL,analyze,parseCombinedLine,parseALBLine,parseTextLogs,joinCrawlGsc,parseGscCsv,genSample,genSampleStream,sampleTargetRecords,mulberry32,SAMPLE_SEED_DEFAULT,parseLine,readFileRecords,readFilesRecords,ANALYZE_CAP,normalizeIP,ipInCidr,ipMatchesAny,normalizeTier,migrateLegacyTier,BOT_IP_SOURCES,BOTS,RATE_POLICY,TRAPS,THREATS,COST_PRESETS,DEFAULT_COSTS,cfgPresetName,BOT_DB_VERSION,BOT_IP_JSON_DATE,CLOUDFLARE_SEPT_DEFAULTS,BOTBASE_TAXONOMY,genSept2026Defaults,genPayPerCrawlV2,calcPayPerCrawlRecovery,detectWebBotAuth,genBatchVerifyCommands,verifyTopUnverifiedBatch,genCrawlersJson,genSecurityTxt,genPolicyBundle,checkPolicyConsistency,genCitationGapCommands,detectCitationKillers,fetchCitationGap,genBotDynamics,genTicketText,overlayGscClicks,genBQStreamingPack,getFreshnessStatus,FALLBACK_PIN,AI_MATRIX_DISCLAIMER,isGuessMode,guardEdgeRules};}
 
 function renderHistory(){
   try{

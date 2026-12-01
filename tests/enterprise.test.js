@@ -55,9 +55,10 @@ test('cfg share hash round-trips', () => {
   assert.equal(A.decodeCfg('!!!not-base64!!!'), null);
 });
 
-test('bot DB age is days since 2026-09-17', () => {
-  assert.equal(A.botDbAgeDays(Date.parse('2026-09-17T12:00:00Z')), 0);
-  assert.equal(A.botDbAgeDays(Date.parse('2026-09-27T00:00:00Z')), 10);
+test('bot DB age follows the generated snapshot date (refreshes without a release)', () => {
+  const base = Date.parse(A.getSnapshotDate() + 'T00:00:00Z');
+  assert.equal(A.botDbAgeDays(base + 12 * 3600000), 0);
+  assert.equal(A.botDbAgeDays(base + 10 * 86400000), 10);
 });
 
 test('reverseIPv4 maps octets correctly, rejects v6', () => {

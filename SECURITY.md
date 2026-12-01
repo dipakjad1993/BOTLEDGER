@@ -1,8 +1,8 @@
 # Security
 
 - 100% client-side: log data never leaves the browser. No backend ingest, no cookies, no telemetry.
-- Verified: no `XHR` / `WebSocket` / `sendBeacon` in audit. Only network request is the demo file you click.
-- Private by design — no server, passes no-XHR audit: there is no server to certify — data never transmitted. Architecture: `browser → FileReader slices → Web Worker → DOM`. No egress.
+- Verified: no `XHR` / `WebSocket` / `sendBeacon` in the analysis path. **There are two explicit, user-initiated network requests**: (1) the demo sample you click, (2) optional DNS-over-HTTPS rDNS verification you click in Module 2. Neither sends log data; analysis itself has zero automatic egress.
+- Private by design — no backend ingest, no cookies, no telemetry. Architecture: `browser → FileReader slices → Web Worker → DOM`. The vendor IP snapshot is a local static file (`js/bot-ip-data.js`), not a runtime fetch.
 - DoH rDNS is opt-in (click-only, Cloudflare 1.1.1.1). Forward-DNS confirm in CLI via Node `dns` (server-side).
 - Rate control uses 429/503 + Retry-After + allowlist. Delay-based defenses are a DoS liability — never shipped.
 - Stealth scores (0-100) are heuristics. Challenge at ≥70, never auto-block on score alone.
