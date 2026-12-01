@@ -1284,6 +1284,13 @@ function renderKPIs(s,c,A){
     '<div class="kpi c-pink"><div class="kpi-label">Avg / P95 Response</div><div class="kpi-val">'+(s.avgMs?Math.round(s.avgMs)+'ms':'N/A')+'</div><div class="kpi-sub">P95: '+(s.p95Ms?Math.round(s.p95Ms)+'ms':'N/A')+' | P99: '+(s.p99Ms?Math.round(s.p99Ms)+'ms':'N/A')+'</div></div>'+
     '<div class="kpi c-gray" style="border-style:dashed"><div class="kpi-label">Ingest: origin (edge-blind)</div><div class="kpi-sub" style="font-size:11px">Origin logs UNDERCOUNT — edge-filtered blocks never reach origin. For the full picture pull <a href="./guides/cloudflare-logpush-1gb-analysis-free.html">Cloudflare Logpush → R2</a> and re-run. Toggle origin/edge in Module 6.</div></div>';
 }
+  try{
+    const execBody=document.getElementById('exec-summary-body');
+    if(execBody){
+      const topBots=Object.values(A.botData||{}).sort((a,b)=>b.count-a.count).slice(0,3).map(b=>esc(b.name)+' ('+fmtN(b.count)+')').join(', ');
+      execBody.innerHTML='<div class="cols2"><div><div class="sr"><span class="sr-l">Records</span><span class="sr-v">'+fmtN(s.totalRecords)+'</span></div><div class="sr"><span class="sr-l">Human traffic</span><span class="sr-v">'+fmtP(s.humanPct)+'</span></div><div class="sr"><span class="sr-l">Total cost</span><span class="sr-v">'+fmtC(c.total.all)+'</span></div><div class="sr"><span class="sr-l">Blockable cost</span><span class="sr-v">'+fmtC(c.savings.botBlocking)+'</span></div></div><div><div class="sr"><span class="sr-l">Top bots</span><span class="sr-v">'+(topBots||'--')+'</span></div><div class="sr"><span class="sr-l">Recommended action</span><span class="sr-v">Block training + suspicious at edge; keep search-index allowed.</span></div></div></div>';
+    }
+  }catch(e){}
 
 function renderTab1(A){
   const el=document.getElementById('tab1');let h='';
@@ -3420,7 +3427,7 @@ if(typeof document!=='undefined')document.addEventListener('DOMContentLoaded',fu
   renderAbout();renderHowto();
   const prm=new URLSearchParams(location.search);
   if(prm.get('sample')==='10k'){fetch('./sample-data/sample-10k.jsonl').then(r=>r.text()).then(t=>{const recs=t.split('\n').filter(l=>l.trim()).map(l=>{try{return JSON.parse(l)}catch(e){return null}}).filter(Boolean);document.getElementById('upload-panel').classList.add('hidden');document.getElementById('progress-wrap').classList.remove('hidden');lastRecords=recs;processRecords(recs,{name:'sample-10k.jsonl',size:t.length});}).catch(()=>{});}
-  document.querySelectorAll('.nav-btn[data-section],.brand[data-section]').forEach(b=>b.addEventListener('click',e=>{e.preventDefault();showPage(b.dataset.section)}));
+  document.querySelectorAll('[data-section]').forEach(b=>b.addEventListener('click',e=>{e.preventDefault();showPage(b.dataset.section)}));
   // URL-range sample estimator: selected range + max file size side by side
   function fmtEst(bytes){if(bytes<1024)return bytes+' B';if(bytes<1048576)return (bytes/1024).toFixed(bytes<10240?1:0)+' KB';if(bytes<1073741824)return (bytes/1048576).toFixed(bytes<10485760?1:0)+' MB';return (bytes/1073741824).toFixed(2)+' GB';}
   function sampleRange(){try{const sel=document.getElementById('sample-size');if(!sel)return{min:1000,max:10000};const opt=sel.selectedOptions&&sel.selectedOptions[0];const max=parseInt(sel.value||'10000',10)||10000;const min=opt&&opt.dataset&&opt.dataset.min!=null?parseInt(opt.dataset.min,10)||0:0;return{min,max};}catch(e){return{min:1000,max:10000};}}
@@ -3451,7 +3458,6 @@ if(typeof document!=='undefined')document.addEventListener('DOMContentLoaded',fu
     const fs0=getFreshnessStatus();const pill=document.getElementById('db-fresh-pill');
     if(pill){pill.textContent='DB v'+BOT_DB_VERSION+' · '+BOTS.length+' sigs · '+fs0.label;pill.className='badge '+(fs0.level==='green'?'b-green':fs0.level==='amber'?'b-amber':'b-red');pill.title='Bot DB freshness + BotBase taxonomy (14th source). Fallback pin: '+FALLBACK_PIN.date;}
   }catch(e){}
-  document.getElementById('example-chip')?.addEventListener('click',e=>{e.stopPropagation();location.href='?sample=10k';});
   document.getElementById('upload-drop')?.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();document.getElementById('file-input')?.click();}});
   // pricing presets + save/reset wiring (preset name travels with cfg → every banner reads it)
   const presetSel=document.getElementById('pricing-preset');

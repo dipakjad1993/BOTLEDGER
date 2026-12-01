@@ -128,6 +128,23 @@ flowchart LR
   CLI --> BQ[BigQuery pack 50GB+]
 ```
 
+## UI & Navigation (v2.4.1 pass)
+
+- Version badge now matches `package.json` (v2.4.0) — no chrome drift.
+- Removed legacy sidebar CSS and the duplicate “Load 10k demo” CTA; one primary sample CTA remains.
+- About / How To Use moved into a **Help** dropdown; full help also lives in the new footer.
+- Added an **Executive Summary** card above KPIs (records, human %, total vs blockable cost, top bots, recommended action).
+- Added skip link + footer navigation for accessibility and orientation.
+
+### UI tour
+
+![Drop → cost split → Cloudflare rule](assets/screenshots/01-hero-upload.png)
+![KPI strip](assets/screenshots/06-kpi-strip.png)
+![Bot classification table](assets/screenshots/09-tab1-classification.png)
+![Cost module](assets/screenshots/12-tab4-cost.png)
+![CFO module](assets/screenshots/18-tab10-cfo.png)
+![Dark mode](assets/screenshots/22-dark-mode.png)
+
 ## Docs
 
 [SOURCES.md](SOURCES.md) (dated evidence) · [BOTS.md](BOTS.md) · [METHOD.md](METHOD.md) · [BIGQUERY.md](BIGQUERY.md) · [ROADMAP.md](ROADMAP.md) · [sitemap.xml](sitemap.xml)

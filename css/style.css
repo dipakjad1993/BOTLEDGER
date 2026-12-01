@@ -100,9 +100,6 @@ html{font-size:15px;-webkit-font-smoothing:antialiased;text-rendering:optimizeLe
 body{font-family:var(--sans);font-optical-sizing:auto;background:var(--md-surface);color:var(--md-on-surface);min-height:100vh;line-height:1.6;overflow-x:clip;max-width:100vw}
 button,input,select,textarea{font-family:var(--sans);font-optical-sizing:auto}
 
-/* ---- Legacy sidebar (removed → top app bar) ---- */
-.sidebar{display:none !important}
-.sb-btn{display:none !important}
 
 /* ---- M3 top app bar ---- */
 .topbar{
@@ -144,11 +141,11 @@ a.nav-btn{display:inline-block}
   box-shadow:var(--m3-e3);padding:8px;z-index:120;
 }
 .nav-group:hover .nav-menu,.nav-group:focus-within .nav-menu{display:block}
-.nav-menu a{
+.nav-menu a,.nav-menu-item{
   display:block;padding:10px 14px;border-radius:var(--m3-full);font-size:13px;color:var(--md-on-surface);
-  text-decoration:none;font-weight:500;
+  text-decoration:none;font-weight:500;background:transparent;border:none;width:100%;text-align:left;cursor:pointer;font-family:var(--sans);
 }
-.nav-menu a:hover{background:var(--md-state-hover)}
+.nav-menu a:hover,.nav-menu-item:hover{background:var(--md-state-hover)}
 .top-actions{display:flex;align-items:center;gap:10px}
 .privacy-chip{
   font-size:11px;font-weight:600;color:var(--md-on-surface-variant);
@@ -583,3 +580,12 @@ pre code{font-family:var(--mono);font-size:12px;line-height:1.7;color:var(--md-o
   .pricing-grid{grid-template-columns:1fr}
   .live-monitor-inner{flex-direction:column;align-items:flex-start}
 }
+/* ---- Skip link ---- */
+.skip-link{position:absolute;left:-9999px;top:0;z-index:1000;background:var(--md-primary);color:var(--md-on-primary);padding:8px 12px;border-radius:var(--m3-sm)}
+.skip-link:focus{left:8px;top:8px}
+/* ---- Footer ---- */
+.site-footer{margin-top:48px;border-top:1px solid var(--md-outline-variant);padding:16px 0;color:var(--md-on-surface-variant);font-size:12px}
+.site-footer-inner{max-width:1200px;margin:0 auto;padding:0 24px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.site-footer nav{display:flex;gap:14px;flex-wrap:wrap}
+.site-footer a{color:var(--md-primary);text-decoration:none}
+.site-footer a:hover{text-decoration:underline}

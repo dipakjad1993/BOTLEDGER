@@ -35,12 +35,13 @@
 </script>
 </head>
 <body>
+<a class="skip-link" href="#main-content">Skip to main content</a>
 
 <header class="topbar" id="topbar">
   <div class="topbar-inner">
     <a class="brand" href="./" data-section="dashboard" aria-label="Log File and Bot Traffic Analyzer — home">
       <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4" fill="currentColor" opacity="0.22"/><path d="M7 9.5h7M7 13h10M7 16.5h5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="16.5" cy="9.3" r="2.1" fill="currentColor"/></svg></span>
-      <span class="brand-text"><strong>Log File &amp; Bot Traffic Analyzer</strong><small>Enterprise bot-cost &amp; crawl audit · <span class="badge b-green">v2.3.0</span> <span class="badge b-cyan" id="db-fresh-pill" title="Bot DB freshness: green <7d, amber <21d, red stale">DB v2026.09.17 · 127 sigs · fresh</span></small></span>
+      <span class="brand-text"><strong>Log File &amp; Bot Traffic Analyzer</strong><small>Enterprise bot-cost &amp; crawl audit · <span class="badge b-green">v2.4.0</span> <span class="badge b-cyan" id="db-fresh-pill" title="Bot DB freshness: green <7d, amber <21d, red stale">DB v2026.09.17 · 127 sigs · fresh</span></small></span>
     </a>
     <nav class="topnav" aria-label="Primary">
       <button class="nav-btn active" data-section="dashboard">Analyzer</button>
@@ -57,8 +58,13 @@
           <a href="./research/1gb-teardown.html" role="menuitem">1.02GB teardown (measured)</a>
         </div>
       </div>
-      <button class="nav-btn" data-section="about">About</button>
-      <button class="nav-btn" data-section="howto">How To Use</button>
+      <div class="nav-group">
+        <button class="nav-btn nav-drop-btn" aria-haspopup="true">Help ▾</button>
+        <div class="nav-menu" role="menu" aria-label="Help">
+          <button class="nav-btn nav-menu-item" data-section="about" role="menuitem">About</button>
+          <button class="nav-btn nav-menu-item" data-section="howto" role="menuitem">How To Use</button>
+        </div>
+      </div>
     </nav>
     <div class="top-actions">
       <span class="privacy-chip" title="Private by design — no data transmitted (see SECURITY.md)">🔒 Client-side · no upload</span>
@@ -67,7 +73,7 @@
   </div>
 </header>
 
-<div class="main-wrap">
+<div class="main-wrap" id="main-content">
 
   <!-- ============ PRICING CONFIG PANEL ============ -->
   <div class="pricing-panel hidden" id="pricing-panel" role="dialog" aria-label="Pricing configuration">
@@ -135,7 +141,6 @@
       <button class="btn-primary" id="browse-btn">Browse Files</button>
       <input type="file" id="file-input" accept=".json,.jsonl,.ndjson,.log,.txt,.csv,.gz" multiple hidden aria-label="Log file input (multiple files + .gz supported)">
       <div class="drop-accept">Accepts .log · .jsonl · .csv · .gz · multi-file rotations — files never leave this device.</div>
-      <div class="drop-example">No file handy? <button class="btn-sm" id="example-chip">Load 10k demo</button></div>
     </div>
     <div class="upload-extras">
       <span class="divider-text">Need test data?</span>
@@ -207,6 +212,11 @@
   <!-- Results -->
   <div id="results" class="results hidden">
 
+    <!-- Executive Summary -->
+    <div class="card" id="exec-summary" style="margin-bottom:12px">
+      <h3>Executive Summary</h3>
+      <div id="exec-summary-body" class="exec-summary-body">Run an analysis to populate executive summary.</div>
+    </div>
     <!-- KPIs -->
     <div class="kpi-strip" id="kpi-strip"></div>
 
@@ -276,6 +286,18 @@
 <script src="./js/vendor/jspdf-autotable.min.js?v=2.4.0"></script>
 <script src="./js/cfo-pdf.js?v=2.4.0"></script>
 <script src="./js/full-report-pdf.js?v=2.4.0"></script>
+<footer class="site-footer">
+  <div class="site-footer-inner">
+    <span>BOTLEDGER v2.4.0 · 100% client-side · no upload</span>
+    <nav aria-label="Footer">
+      <a href="#" data-section="about">About</a>
+      <a href="#" data-section="howto">How To Use</a>
+      <a href="./METHOD.md">Method</a>
+      <a href="./SECURITY.md">Security</a>
+      <a href="./CHANGELOG.md">Changelog</a>
+    </nav>
+  </div>
+</footer>
 <script src="./js/analyzer.js?v=2.4.0"></script>
 </body>
 </html>
